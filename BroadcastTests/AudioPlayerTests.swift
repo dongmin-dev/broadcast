@@ -77,14 +77,20 @@ final class FakeAlarmAudio: AlarmAudio {
     var finalBeatOffset: TimeInterval = 90.09
     var isPlaying = false
     var audiblePosition: TimeInterval = 0
+    var outputLatency: TimeInterval = 0
     var volume: Float = 1
+    var playSucceeds = true
     var plays: [TimeInterval] = []
     var stops = 0
 
     func play(fromOffset offset: TimeInterval) -> Bool {
         plays.append(offset)
+        guard playSucceeds else {
+            isPlaying = false
+            return false
+        }
         isPlaying = true
-        audiblePosition = offset
+        audiblePosition = max(0, offset - outputLatency)
         return true
     }
 

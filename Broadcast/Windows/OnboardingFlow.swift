@@ -38,13 +38,15 @@ final class OnboardingFlow {
         self.finalBeatOffset = finalBeatOffset
         self.playTestAlarm = playTestAlarm
         self.onFinish = onFinish
-        step = Self.initialStep(hasCompletedOnboarding: settings.hasCompletedOnboarding, account: account.status)
+        step = Self.initialStep(hasCompletedOnboarding: settings.hasCompletedOnboarding, account: account.status,
+                                needsReauthentication: account.needsReauthentication)
     }
 
-    static func initialStep(hasCompletedOnboarding: Bool, account: AccountModel.Status) -> Step {
+    static func initialStep(hasCompletedOnboarding: Bool, account: AccountModel.Status,
+                            needsReauthentication: Bool = false) -> Step {
         guard hasCompletedOnboarding else { return .welcome }
         switch account {
-        case .signedIn: return .welcome
+        case .signedIn: return needsReauthentication ? .signIn : .welcome
         case .notConfigured, .signedOut, .signingIn: return .signIn
         }
     }
@@ -52,7 +54,7 @@ final class OnboardingFlow {
     var canContinue: Bool {
         switch step {
         case .welcome, .testAlarm, .done: true
-        case .signIn: account.isSignedIn
+        case .signIn: account.hasWorkingSession
         case .calendars: calendars.loadState == .loaded && calendars.hasChoice
         }
     }
@@ -91,11 +93,11 @@ final class OnboardingFlow {
 
     func signIn() async {
         await account.signIn()
-        if step == .signIn, account.isSignedIn { step = stepAfterSignIn }
+        if step == .signIn, account.hasWorkingSession { step = stepAfterSignIn }
     }
 
     func stepAppeared() async {
-        if step == .calendars, calendars.loadState != .loaded { await calendars.load() }
+        if step == .calendars { await calendars.load() }
     }
 
     func playTest() {
@@ -119,6 +121,10 @@ enum OnboardingCopy {
     static let signIn = """
         Broadcast reads your calendars to find meetings with a video link. \
         It only asks for read-only access, and your sign-in stays in your Keychain.
+        """
+    static let reauthenticateTitle = "Sign In Again"
+    static let reauthenticate = """
+        Google no longer accepts Broadcast’s sign-in. Sign in again to keep your meeting alarms up to date.
         """
     static let notConfiguredTitle = "Google Sign-In Isn’t Set Up"
     static let notConfigured = """

@@ -29,22 +29,43 @@ enum MeetingMapping {
         )
     }
 
-    static func meetings(from events: [GoogleCalendarEvent]) -> [Meeting] {
-        var seen = Set<SameEventKey>()
-        return events
-            .sorted { ($0.start, $0.calendarID, $0.id) < ($1.start, $1.calendarID, $1.id) }
-            .filter { seen.insert(SameEventKey($0)).inserted }
-            .map(meeting(from:))
+    static func meetings(from events: [GoogleCalendarEvent], primaryCalendarID: String?) -> [Meeting] {
+        var order: [Meeting.ID] = []
+        var copies: [Meeting.ID: [GoogleCalendarEvent]] = [:]
+        for event in events.sorted(by: { ($0.start, $0.calendarID, $0.id) < ($1.start, $1.calendarID, $1.id) }) {
+            let id = occurrenceID(of: event)
+            if copies[id] == nil { order.append(id) }
+            copies[id, default: []].append(event)
+        }
+        return order.compactMap { id in
+            copies[id].flatMap { merged($0, id: id, primaryCalendarID: primaryCalendarID) }
+        }
     }
 
-    private struct SameEventKey: Hashable {
-        var identity: String
-        var start: Date
+    static func occurrenceID(of event: GoogleCalendarEvent) -> Meeting.ID {
+        guard let uid = event.iCalUID else { return "event/" + escaped(event.eventID) }
+        guard let series = event.recurringEventID else { return escaped(uid) + "/" }
+        let instancePrefix = series + "_"
+        let instance = event.eventID.hasPrefix(instancePrefix)
+            ? String(event.eventID.dropFirst(instancePrefix.count))
+            : String(Int(event.start.timeIntervalSince1970))
+        return escaped(uid) + "/" + escaped(instance)
+    }
 
-        init(_ event: GoogleCalendarEvent) {
-            identity = event.iCalUID ?? event.id
-            start = event.start
+    private static func merged(_ copies: [GoogleCalendarEvent], id: Meeting.ID, primaryCalendarID: String?) -> Meeting? {
+        guard let first = copies.first else { return nil }
+        let own = copies.first { $0.calendarID == primaryCalendarID } ?? first
+        var meeting = meeting(from: own)
+        meeting.id = id
+        if meeting.meetingLink == nil,
+           let link = copies.lazy.compactMap({ Self.meeting(from: $0).meetingLink }).first {
+            meeting.conferenceURL = link
         }
+        return meeting
+    }
+
+    private static func escaped(_ part: String) -> String {
+        part.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? part
     }
 }
 

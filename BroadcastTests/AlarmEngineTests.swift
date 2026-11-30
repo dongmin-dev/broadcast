@@ -292,12 +292,106 @@ struct AlarmEngineTests {
         #expect(abs(offset - (audio.finalBeatOffset - 50)) < 0.001)
     }
 
+    #if DEBUG
     @Test func theDemoCountdownIsCappedAtItsStartValue() {
         engine.runDemoAlarm()
         #expect(audio.plays == [audio.finalBeatOffset - AlarmEngine.demoCountdown])
         audio.audiblePosition -= 0.3
         engine.evaluate()
         #expect(text == "Standup in 0:20")
+    }
+    #endif
+
+    @Test func outputLatencyIsAddedSoTheHeardBeatLandsOnTheStart() throws {
+        audio.outputLatency = 0.25
+        at(50)
+        engine.setMeetings([standup])
+        let offset = try #require(audio.plays.first)
+        #expect(abs(offset - (audio.finalBeatOffset - 50 + 0.25)) < 0.001)
+        #expect(abs(audio.audiblePosition - (audio.finalBeatOffset - 50)) < 0.001)
+        #expect(text == "Standup in 0:50")
+        advance(50)
+        #expect(abs(audio.audiblePosition - audio.finalBeatOffset) < 0.001)
+        #expect(text == "Standup is live!")
+    }
+
+    @Test func aFailedStartIsRetriedWhileTheCountdownRuns() throws {
+        audio.playSucceeds = false
+        at(50)
+        engine.setMeetings([standup])
+        #expect(audio.plays.count == 1)
+        #expect(!engine.isPlaying)
+        #expect(text == "Standup in 0:50")
+        audio.playSucceeds = true
+        advance(10)
+        #expect(audio.plays.count == 2)
+        #expect(engine.isPlaying)
+        let retried = try #require(audio.plays.last)
+        #expect(abs(retried - (audio.finalBeatOffset - 40)) < 0.001)
+    }
+
+    @Test func anInterruptedTuneIsRestartedAtTheCurrentOffset() throws {
+        at(50)
+        engine.setMeetings([standup])
+        audio.isPlaying = false
+        advance(5)
+        #expect(audio.plays.count == 2)
+        let resumed = try #require(audio.plays.last)
+        #expect(abs(resumed - (audio.finalBeatOffset - 45)) < 0.001)
+    }
+
+    @Test func aFailedStartIsNotRetriedAfterTheMeetingStarts() {
+        audio.playSucceeds = false
+        at(1)
+        engine.setMeetings([standup])
+        audio.playSucceeds = true
+        advance(2)
+        #expect(audio.plays.count == 1)
+        #expect(!engine.isPlaying)
+    }
+
+    @Test func aMeetingMovedIntoThePastStopsItsTune() {
+        at(50)
+        engine.setMeetings([standup])
+        var moved = standup
+        moved.start = start.addingTimeInterval(-3600)
+        moved.end = moved.start.addingTimeInterval(600)
+        engine.setMeetings([moved])
+        #expect(audio.stops == 1)
+        #expect(!engine.isPlaying)
+    }
+
+    @Test func aMeetingMovedLaterStopsItsTuneUntilTheNewWindow() {
+        at(50)
+        engine.setMeetings([standup])
+        var moved = standup
+        moved.start = start.addingTimeInterval(3600)
+        moved.end = moved.start.addingTimeInterval(1800)
+        engine.setMeetings([moved])
+        #expect(audio.stops == 1)
+        #expect(engine.display.text == nil)
+    }
+
+    @Test func aMeetingMovedByAMinuteIsReSeeked() throws {
+        at(50)
+        engine.setMeetings([standup])
+        var moved = standup
+        moved.start = start.addingTimeInterval(20)
+        moved.end = moved.end.addingTimeInterval(20)
+        engine.setMeetings([moved])
+        #expect(audio.stops == 0)
+        let reseeked = try #require(audio.plays.last)
+        #expect(abs(reseeked - (audio.finalBeatOffset - 70)) < 0.001)
+        #expect(text == "Standup in 1:10")
+    }
+
+    @Test func snoozingDuringTheRingOutStopsTheTune() {
+        at(1)
+        engine.setMeetings([standup])
+        advance(2)
+        #expect(text == "Standup is live!")
+        engine.toggleSnooze(meetingID: standup.id)
+        #expect(audio.stops == 1)
     }
 
     @Test func publishesChanges() {

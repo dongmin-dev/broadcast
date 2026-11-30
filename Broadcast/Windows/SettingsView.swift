@@ -60,7 +60,7 @@ struct SettingsView: View {
         .frame(width: 460, height: 540)
         .task(id: account.isSignedIn) {
             loginItem.refresh()
-            if account.isSignedIn, calendars.loadState != .loaded { await calendars.load() }
+            if account.isSignedIn { await calendars.load() }
         }
     }
 }
@@ -88,6 +88,13 @@ private struct AccountRows: View {
         case .signingIn:
             LabeledContent("Signing In…") {
                 ProgressView().controlSize(.small)
+            }
+        case .signedIn(let email) where account.needsReauthentication:
+            LabeledContent {
+                Button("Sign In Again") { actions.signIn() }
+            } label: {
+                Text(email ?? "Signed in")
+                Text("Google no longer accepts this sign-in.")
             }
         case .signedIn(let email):
             LabeledContent {

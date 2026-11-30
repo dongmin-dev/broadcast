@@ -38,10 +38,17 @@ final class AlarmEngine {
     nonisolated static let testAlarmCountdown: TimeInterval = 10
     nonisolated static let testAlarmTitle = "Test Alarm"
     nonisolated static let minimumTestRingOut: TimeInterval = 5
+    nonisolated static let finalBeatTolerance: TimeInterval = 0.05
 
     struct TestAlarm: Equatable {
         var meeting: Meeting
         var endsAt: Date
+    }
+
+    private struct Playback {
+        var meeting: Meeting
+        var isTest: Bool
+        var audibleStartOffset: TimeInterval
     }
 
     private let audio: (any AlarmAudio)?
@@ -54,11 +61,15 @@ final class AlarmEngine {
     private(set) var display: StatusItemDisplay = .idle
     private(set) var scheduledDelay: TimeInterval?
     private(set) var testAlarm: TestAlarm?
-    private var sounding: Meeting?
-    private var playbackStartOffset: TimeInterval?
+    private var playback: Playback?
+    private var userStoppedMeetingID: Meeting.ID?
     private var publishedPlaying = false
 
-    private var soundingMeetingID: Meeting.ID? { sounding?.id }
+    private var plannerPlayingMeetingID: Meeting.ID? {
+        if let userStoppedMeetingID { return userStoppedMeetingID }
+        guard let playback, isPlaying else { return nil }
+        return playback.meeting.id
+    }
 
     var onChange: (@MainActor () -> Void)?
 
@@ -120,10 +131,12 @@ final class AlarmEngine {
     func stopSound() {
         if testAlarm != nil {
             testAlarm = nil
-            sounding = nil
+            userStoppedMeetingID = nil
+        } else if let playback {
+            userStoppedMeetingID = playback.meeting.id
         }
+        playback = nil
         audio?.stop()
-        playbackStartOffset = nil
         evaluateAndPublish()
     }
 
@@ -151,7 +164,7 @@ final class AlarmEngine {
 
         var result = AlarmPlanner.presentation(
             meetings: meetings, now: clockNow, beatOffset: finalBeatOffset, duration: tuneDuration,
-            settings: settings.alarmSettings, state: settings.plannerState, playingMeetingID: soundingMeetingID)
+            settings: settings.alarmSettings, state: settings.plannerState, playingMeetingID: plannerPlayingMeetingID)
         settings.plannerState = result.state
 
         if let test = testAlarm {
@@ -161,7 +174,7 @@ final class AlarmEngine {
             } else {
                 result = AlarmPlanner.presentation(
                     meetings: [test.meeting], now: clockNow, beatOffset: finalBeatOffset, duration: tuneDuration,
-                    playingMeetingID: soundingMeetingID)
+                    playingMeetingID: plannerPlayingMeetingID)
             }
         }
 
@@ -176,19 +189,24 @@ final class AlarmEngine {
         settings.alarmSettings = pruned
     }
 
-    private func currentSoundingMeeting() -> Meeting? {
-        guard let sounding else { return nil }
-        return meetings.first { $0.id == sounding.id } ?? sounding
+    private func meeting(withID id: Meeting.ID) -> Meeting? {
+        if let test = testAlarm, test.meeting.id == id { return test.meeting }
+        return meetings.first { $0.id == id }
     }
 
-    private func heardPosition(of audio: any AlarmAudio) -> TimeInterval {
-        max(audio.audiblePosition, playbackStartOffset ?? 0)
+    private func currentMeeting(of playback: Playback) -> Meeting? {
+        playback.isTest ? playback.meeting : meetings.first { $0.id == playback.meeting.id }
+    }
+
+    private func heardPosition(of audio: any AlarmAudio, since playback: Playback) -> TimeInterval {
+        max(audio.audiblePosition, playback.audibleStartOffset)
     }
 
     private func alarmClockNow(wallNow: Date) -> Date {
-        guard let audio, audio.isPlaying, playbackStartOffset != nil, let sounding = currentSoundingMeeting()
+        guard let audio, audio.isPlaying, let playback, let meeting = currentMeeting(of: playback)
         else { return wallNow }
-        let audioNow = sounding.start.addingTimeInterval(heardPosition(of: audio) - audio.finalBeatOffset)
+        let heard = heardPosition(of: audio, since: playback)
+        let audioNow = meeting.start.addingTimeInterval(heard - audio.finalBeatOffset)
         guard abs(audioNow.timeIntervalSince(wallNow)) <= Self.audioClockTolerance else { return wallNow }
         return audioNow
     }
@@ -196,32 +214,49 @@ final class AlarmEngine {
     private func apply(_ command: AudioCommand, wallNow: Date) {
         switch command {
         case .none:
-            guard sounding != nil else { return }
-            if let audio, audio.isPlaying, !isRingingOutNaturally(wallNow: wallNow) { audio.stop() }
-            sounding = nil
-            playbackStartOffset = nil
+            if let playback, let audio, audio.isPlaying, !mayRingOut(playback, wallNow: wallNow) { audio.stop() }
+            playback = nil
+            userStoppedMeetingID = nil
         case .play(let offset, let id):
-            let started = audio?.play(fromOffset: offset) ?? false
-            sounding = (meetings + [testAlarm?.meeting].compactMap { $0 }).first { $0.id == id }
-            playbackStartOffset = started ? offset : nil
+            userStoppedMeetingID = nil
+            startPlayback(meetingID: id, audibleOffset: offset)
         case .keepPlaying(let id):
+            if let stopped = userStoppedMeetingID, stopped != id { userStoppedMeetingID = nil }
             resyncIfDrifted(meetingID: id, wallNow: wallNow)
         }
     }
 
-    private func isRingingOutNaturally(wallNow: Date) -> Bool {
-        guard let sounding = currentSoundingMeeting() else { return false }
-        let naturalEnd = sounding.start.addingTimeInterval(tuneDuration - finalBeatOffset)
-        return naturalEnd.timeIntervalSince(wallNow) <= Self.audioClockTolerance
+    private func startPlayback(meetingID: Meeting.ID, audibleOffset: TimeInterval) {
+        guard let meeting = meeting(withID: meetingID), let audio else {
+            playback = nil
+            return
+        }
+        let started = audio.play(fromOffset: audibleOffset + audio.outputLatency)
+        playback = started
+            ? Playback(meeting: meeting, isTest: testAlarm?.meeting.id == meetingID, audibleStartOffset: audibleOffset)
+            : nil
+    }
+
+    private func mayRingOut(_ playback: Playback, wallNow: Date) -> Bool {
+        guard let audio else { return false }
+        let reachedFinalBeat = heardPosition(of: audio, since: playback) + Self.finalBeatTolerance >= audio.finalBeatOffset
+        guard reachedFinalBeat else { return false }
+        if playback.isTest { return true }
+        guard let current = currentMeeting(of: playback),
+              abs(current.start.timeIntervalSince(playback.meeting.start)) <= Self.audioClockTolerance
+        else { return false }
+        return settings.alarmSettings.allowsAlarm(for: current, at: wallNow)
     }
 
     private func resyncIfDrifted(meetingID: Meeting.ID, wallNow: Date) {
-        guard let audio, audio.isPlaying, soundingMeetingID == meetingID, playbackStartOffset != nil,
-              let sounding = currentSoundingMeeting(), wallNow < sounding.start
+        guard let audio, audio.isPlaying, let current = playback, current.meeting.id == meetingID,
+              let meeting = currentMeeting(of: current), wallNow < meeting.start
         else { return }
-        let expected = audio.finalBeatOffset - sounding.start.timeIntervalSince(wallNow)
-        guard abs(heardPosition(of: audio) - expected) > Self.audioClockTolerance else { return }
-        playbackStartOffset = audio.play(fromOffset: expected) ? expected : nil
+        let expected = audio.finalBeatOffset - meeting.start.timeIntervalSince(wallNow)
+        guard abs(heardPosition(of: audio, since: current) - expected) > Self.audioClockTolerance else { return }
+        playback = audio.play(fromOffset: expected + audio.outputLatency)
+            ? Playback(meeting: meeting, isTest: current.isTest, audibleStartOffset: expected)
+            : nil
     }
 
     private func scheduleNextEvaluation(after result: AlarmPresentation, clockNow: Date, wallNow: Date) {

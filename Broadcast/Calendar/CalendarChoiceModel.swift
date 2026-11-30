@@ -18,6 +18,8 @@ final class CalendarChoiceModel {
     @ObservationIgnored private let source: (any CalendarSource)?
     @ObservationIgnored private let settings: SettingsStore
     @ObservationIgnored var onChange: (@MainActor () -> Void)?
+    @ObservationIgnored private var loading: Task<Void, Never>?
+    @ObservationIgnored private var generation = 0
 
     init(source: (any CalendarSource)?, settings: SettingsStore) {
         self.source = source
@@ -50,17 +52,42 @@ final class CalendarChoiceModel {
     }
 
     func load() async {
-        guard let source, loadState != .loading else { return }
-        loadState = .loading
-        do {
-            available = try await source.calendars()
+        if let loading {
+            await loading.value
+            return
+        }
+        guard let source else { return }
+        let generation = self.generation
+        if available.isEmpty { loadState = .loading }
+        let task = Task { [weak self] in
+            let result: Result<[GoogleCalendar], any Error>
+            do {
+                result = .success(try await source.calendars())
+            } catch {
+                result = .failure(error)
+            }
+            self?.finishLoading(result, generation: generation)
+        }
+        loading = task
+        await task.value
+    }
+
+    private func finishLoading(_ result: Result<[GoogleCalendar], any Error>, generation: Int) {
+        guard generation == self.generation else { return }
+        loading = nil
+        switch result {
+        case .success(let calendars):
+            available = calendars
             loadState = .loaded
-        } catch {
-            loadState = GoogleErrorText.shouldShow(error) ? .failed(GoogleErrorText.message(for: error)) : .idle
+        case .failure(let error):
+            loadState = available.isEmpty ? .failed(GoogleErrorText.message(for: error)) : .loaded
         }
     }
 
     func reset() {
+        generation += 1
+        loading?.cancel()
+        loading = nil
         available = []
         loadState = .idle
     }

@@ -19,6 +19,15 @@ final class CalendarSync {
         case menuOpened
         case calendarsChanged
         case signedIn
+        case clockChanged
+    }
+
+    struct Superseded: Error {}
+
+    nonisolated static let monotonicOrigin = ContinuousClock.now
+    nonisolated static func monotonicSeconds() -> TimeInterval {
+        let elapsed = monotonicOrigin.duration(to: .now)
+        return Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
     }
 
     private(set) var meetings: [Meeting]
@@ -30,7 +39,8 @@ final class CalendarSync {
     @ObservationIgnored private let settings: SettingsStore
     @ObservationIgnored private let now: @MainActor () -> Date
     @ObservationIgnored private let calendar: @MainActor () -> Calendar
-    @ObservationIgnored private var lastAttempt: Date?
+    @ObservationIgnored private let monotonicNow: @MainActor () -> TimeInterval
+    @ObservationIgnored private var lastAttempt: TimeInterval?
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var running: Task<Void, Never>?
     @ObservationIgnored private var rerunRequested = false
@@ -45,17 +55,20 @@ final class CalendarSync {
     }
     @ObservationIgnored var onMeetingsChange: (@MainActor ([Meeting]) -> Void)?
     @ObservationIgnored var onProblemChange: (@MainActor (SyncProblem?) -> Void)?
+    @ObservationIgnored var primaryCalendarID: @MainActor () -> String? = { nil }
 
     init(
         source: (any CalendarSource)?,
         settings: SettingsStore,
         now: @escaping @MainActor () -> Date = { Date.now },
-        calendar: @escaping @MainActor () -> Calendar = { Calendar.autoupdatingCurrent }
+        calendar: @escaping @MainActor () -> Calendar = { Calendar.autoupdatingCurrent },
+        monotonicNow: @escaping @MainActor () -> TimeInterval = { CalendarSync.monotonicSeconds() }
     ) {
         self.source = source
         self.settings = settings
         self.now = now
         self.calendar = calendar
+        self.monotonicNow = monotonicNow
         meetings = settings.cachedMeetings
     }
 
@@ -64,9 +77,9 @@ final class CalendarSync {
         running?.cancel()
     }
 
-    nonisolated static func shouldRefresh(for reason: Reason, lastAttempt: Date?, now: Date) -> Bool {
+    nonisolated static func shouldRefresh(for reason: Reason, lastAttempt: TimeInterval?, now: TimeInterval) -> Bool {
         guard let lastAttempt else { return true }
-        let elapsed = now.timeIntervalSince(lastAttempt)
+        let elapsed = now - lastAttempt
         switch reason {
         case .menuOpened, .interval: return elapsed >= menuOpenThrottle
         default: return true
@@ -76,7 +89,7 @@ final class CalendarSync {
     @discardableResult
     func requestRefresh(_ reason: Reason) -> Task<Void, Never>? {
         guard isActive, let source else { return nil }
-        guard Self.shouldRefresh(for: reason, lastAttempt: lastAttempt, now: now()) else { return running }
+        guard Self.shouldRefresh(for: reason, lastAttempt: lastAttempt, now: monotonicNow()) else { return running }
         if let running {
             rerunRequested = true
             return running
@@ -93,6 +106,10 @@ final class CalendarSync {
         return task
     }
 
+    func finishPendingRefresh() async {
+        await running?.value
+    }
+
     func startPeriodicRefresh() {
         periodic?.cancel()
         periodic = Task { [weak self] in
@@ -102,6 +119,11 @@ final class CalendarSync {
                 self?.requestRefresh(.interval)
             }
         }
+    }
+
+    func calendarSelectionChanged() {
+        generation += 1
+        requestRefresh(.calendarsChanged)
     }
 
     func clear() {
@@ -114,24 +136,24 @@ final class CalendarSync {
 
     private func sync(from source: any CalendarSource) async {
         let startedAt = now()
-        lastAttempt = startedAt
+        lastAttempt = monotonicNow()
         let generation = self.generation
         isSyncing = true
         defer { isSyncing = false }
         let window = SyncWindow(now: startedAt, calendar: calendar())
         do {
-            let events = try await fetchEvents(from: source, in: window, retriesLeft: 1)
+            let events = try await fetchEvents(from: source, in: window, generation: generation, retriesLeft: 1)
             guard generation == self.generation, isActive else { return }
             lastSynced = startedAt
             setProblem(nil)
-            replaceMeetings(MeetingMapping.meetings(from: events))
+            replaceMeetings(MeetingMapping.meetings(from: events, primaryCalendarID: primaryCalendarID()))
         } catch {
             guard generation == self.generation, isActive, GoogleErrorText.shouldShow(error) else { return }
             setProblem(SyncProblem(error))
         }
     }
 
-    private func fetchEvents(from source: any CalendarSource, in window: SyncWindow,
+    private func fetchEvents(from source: any CalendarSource, in window: SyncWindow, generation: Int,
                              retriesLeft: Int) async throws -> [GoogleCalendarEvent] {
         let chosen = settings.watchedCalendarIDs
         var ids = chosen ?? []
@@ -139,12 +161,13 @@ final class CalendarSync {
         do {
             return try await source.events(in: ids, from: window.start, to: window.end)
         } catch GoogleCalendarError.sessionChanged where retriesLeft > 0 {
-            return try await fetchEvents(from: source, in: window, retriesLeft: retriesLeft - 1)
+            return try await fetchEvents(from: source, in: window, generation: generation, retriesLeft: retriesLeft - 1)
         } catch GoogleCalendarError.notFound where retriesLeft > 0 && chosen != nil {
             let existing = Set(try await source.calendars().map(\.id))
+            guard generation == self.generation, settings.watchedCalendarIDs == chosen else { throw Superseded() }
             let stillExisting = ids.intersection(existing)
             settings.watchedCalendarIDs = stillExisting.isEmpty ? nil : stillExisting
-            return try await fetchEvents(from: source, in: window, retriesLeft: retriesLeft - 1)
+            return try await fetchEvents(from: source, in: window, generation: generation, retriesLeft: retriesLeft - 1)
         }
     }
 

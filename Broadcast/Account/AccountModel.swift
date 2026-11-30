@@ -34,6 +34,7 @@ final class AccountModel {
 
     private(set) var status: Status
     private(set) var errorMessage: String?
+    private(set) var needsReauthentication = false
 
     @ObservationIgnored private let session: (any GoogleAccountSession)?
     @ObservationIgnored private var reportedAccount: SignedInAccount?
@@ -50,6 +51,7 @@ final class AccountModel {
     }
 
     var isConfigured: Bool { session != nil }
+    var hasWorkingSession: Bool { isSignedIn && !needsReauthentication }
     var isSignedIn: Bool {
         if case .signedIn = status { return true }
         return false
@@ -63,12 +65,25 @@ final class AccountModel {
         guard let session, status != .signingIn else { return }
         errorMessage = nil
         status = .signingIn
+        var succeeded = false
         do {
             try await session.signIn()
+            succeeded = true
         } catch {
             if GoogleErrorText.shouldShow(error) { errorMessage = GoogleErrorText.message(for: error) }
         }
+        let wasRejected = needsReauthentication
+        if succeeded { needsReauthentication = false }
+        reload(reportEvenIfUnchanged: succeeded && wasRejected)
+    }
+
+    func sessionWasRejected() {
         reload()
+        if isSignedIn { needsReauthentication = true }
+    }
+
+    func sessionWasAccepted() {
+        needsReauthentication = false
     }
 
     func signOut() async {
@@ -82,10 +97,11 @@ final class AccountModel {
         reload()
     }
 
-    func reload() {
+    func reload(reportEvenIfUnchanged: Bool = false) {
         status = Self.status(of: session)
+        if !isSignedIn { needsReauthentication = false }
         let account = Self.account(of: session)
-        guard account != reportedAccount else { return }
+        guard account != reportedAccount || reportEvenIfUnchanged else { return }
         reportedAccount = account
         onAccountChange?(account)
     }

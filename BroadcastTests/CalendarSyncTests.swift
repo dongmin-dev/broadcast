@@ -32,9 +32,19 @@ struct MeetingMappingTests {
     }
 
     @Test func recurringOccurrencesKeepTheirOwnIDs() {
-        let monday = makeEvent("standup_20261130T090000Z", start: TestDates.date(9, 0))
-        let tuesday = makeEvent("standup_20261201T090000Z", start: TestDates.date(9, 0, day: 31))
-        #expect(MeetingMapping.meeting(from: monday).id != MeetingMapping.meeting(from: tuesday).id)
+        let monday = makeEvent("standup_20261130T090000Z", iCalUID: "standup@google.com", recurringEventID: "standup",
+                               start: TestDates.date(9, 0))
+        let tuesday = makeEvent("standup_20261201T090000Z", iCalUID: "standup@google.com", recurringEventID: "standup",
+                                start: TestDates.date(9, 0, day: 31))
+        #expect(MeetingMapping.occurrenceID(of: monday) != MeetingMapping.occurrenceID(of: tuesday))
+    }
+
+    @Test func aMovedOccurrenceKeepsItsID() {
+        let planned = makeEvent("standup_20261130T090000Z", iCalUID: "standup@google.com", recurringEventID: "standup",
+                                start: TestDates.date(9, 0))
+        var moved = planned
+        moved.start = TestDates.date(9, 30)
+        #expect(MeetingMapping.occurrenceID(of: planned) == MeetingMapping.occurrenceID(of: moved))
     }
 
     @Test func theSameInviteInTwoCalendarsAlarmsOnce() {
@@ -42,9 +52,39 @@ struct MeetingMappingTests {
         let mine = makeEvent("x1", calendarID: "me@example.com", iCalUID: "uid-1", start: start)
         let shared = makeEvent("x2", calendarID: "team@example.com", iCalUID: "uid-1", start: start)
         let other = makeEvent("y", calendarID: "team@example.com", iCalUID: "uid-2", start: start)
-        let meetings = MeetingMapping.meetings(from: [shared, other, mine])
+        let meetings = MeetingMapping.meetings(from: [shared, other, mine], primaryCalendarID: "me@example.com")
         #expect(meetings.count == 2)
-        #expect(meetings.map(\.id).contains(mine.id))
+    }
+
+    @Test func theOccurrenceIDDoesNotDependOnWhichCopiesAreWatched() {
+        let start = TestDates.date(10, 0)
+        let mine = makeEvent("x", calendarID: "me@example.com", iCalUID: "uid-1", start: start)
+        let shared = makeEvent("x", calendarID: "aaa-team@example.com", iCalUID: "uid-1", start: start)
+        let both = MeetingMapping.meetings(from: [mine, shared], primaryCalendarID: "me@example.com")
+        let onlyShared = MeetingMapping.meetings(from: [shared], primaryCalendarID: "me@example.com")
+        let onlyMine = MeetingMapping.meetings(from: [mine], primaryCalendarID: "me@example.com")
+        #expect(both.map(\.id) == onlyShared.map(\.id))
+        #expect(both.map(\.id) == onlyMine.map(\.id))
+    }
+
+    @Test func myOwnCopyDecidesWhetherIDeclined() {
+        let start = TestDates.date(10, 0)
+        let mine = makeEvent("x", calendarID: "me@example.com", iCalUID: "uid-1", start: start, status: .declined)
+        let colleague = makeEvent("x", calendarID: "aaa-colleague@example.com", iCalUID: "uid-1", start: start,
+                                  status: .accepted)
+        let meetings = MeetingMapping.meetings(from: [colleague, mine], primaryCalendarID: "me@example.com")
+        #expect(meetings.first?.isDeclinedBySelf == true)
+        #expect(meetings.first?.isQualifying == false)
+    }
+
+    @Test func aLinkFromAnyCopyIsKept() {
+        let start = TestDates.date(10, 0)
+        let noLink = makeEvent("x", calendarID: "aaa@example.com", iCalUID: "uid-1", start: start, conferenceURL: nil)
+        let linked = makeEvent("x", calendarID: "zzz@example.com", iCalUID: "uid-1", start: start,
+                               conferenceURL: nil, location: "https://zoom.us/j/123456789")
+        let meeting = MeetingMapping.meetings(from: [noLink, linked], primaryCalendarID: nil).first
+        #expect(meeting?.meetingLink?.host() == "zoom.us")
+        #expect(meeting?.isQualifying == true)
     }
 }
 
@@ -107,7 +147,8 @@ struct CalendarSyncTests {
     init() {
         settings = storage.makeStore()
         let clock = clock
-        sync = CalendarSync(source: source, settings: settings, now: { clock.now }, calendar: { TestDates.calendar })
+        sync = CalendarSync(source: source, settings: settings, now: { clock.now }, calendar: { TestDates.calendar },
+                            monotonicNow: { clock.uptime })
         sync.isActive = true
     }
 
@@ -263,15 +304,73 @@ struct CalendarSyncTests {
     }
 
     @Test func refreshPolicy() {
-        let now = TestDates.date(9, 0)
-        let recent = now.addingTimeInterval(-10)
+        let now: TimeInterval = 5000
+        let recent = now - 10
         #expect(CalendarSync.shouldRefresh(for: .menuOpened, lastAttempt: nil, now: now))
         #expect(!CalendarSync.shouldRefresh(for: .menuOpened, lastAttempt: recent, now: now))
         #expect(!CalendarSync.shouldRefresh(for: .interval, lastAttempt: recent, now: now))
         for reason in [CalendarSync.Reason.wake, .networkAvailable, .dayChanged, .timeZoneChanged, .calendarsChanged,
-                       .signedIn, .launch] {
+                       .signedIn, .launch, .clockChanged] {
             #expect(CalendarSync.shouldRefresh(for: reason, lastAttempt: recent, now: now))
         }
+    }
+
+    @Test func settingTheClockBackDoesNotStopPeriodicRefreshes() async {
+        settings.watchedCalendarIDs = ["me"]
+        await refresh(.launch)
+        clock.setWallClock(clock.now.addingTimeInterval(-3 * 3600))
+        clock.advance(CalendarSync.refreshInterval)
+        await refresh(.interval)
+        #expect(source.eventsRequests.count == 2)
+    }
+
+    @Test func changingTheChoiceMidFetchDiscardsTheOldResult() async {
+        settings.watchedCalendarIDs = ["old"]
+        source.enqueueEvents(.success([makeEvent("stale", title: "Old", start: TestDates.date(9, 30))]),
+                             .success([makeEvent("fresh", title: "New", start: TestDates.date(9, 30))]))
+        var published: [[String]] = []
+        sync.onMeetingsChange = { published.append($0.map(\.title)) }
+        let sync = sync
+        let settings = settings
+        source.duringNextEventsFetch {
+            await MainActor.run {
+                settings.watchedCalendarIDs = ["new"]
+                sync.calendarSelectionChanged()
+            }
+        }
+        await sync.requestRefresh(.launch)?.value
+        #expect(published == [["New"]])
+        #expect(source.eventsRequests.map(\.calendarIDs) == [["old"], ["new"]])
+    }
+
+    @Test func aStale404DoesNotOverwriteANewChoice() async {
+        settings.watchedCalendarIDs = ["gone"]
+        source.setCalendars(.success([calendar("me", "Me", primary: true)]))
+        source.enqueueEvents(.failure(.notFound(message: nil)), .success([]))
+        let sync = sync
+        let settings = settings
+        source.duringNextEventsFetch {
+            await MainActor.run {
+                settings.watchedCalendarIDs = ["me", "team"]
+                sync.calendarSelectionChanged()
+            }
+        }
+        await sync.requestRefresh(.launch)?.value
+        #expect(settings.watchedCalendarIDs == ["me", "team"])
+        #expect(source.eventsRequests.last?.calendarIDs == ["me", "team"])
+        #expect(sync.problem == nil)
+    }
+
+    @Test func meetingsUseTheAccountsOwnCopy() async {
+        settings.watchedCalendarIDs = ["me@example.com", "team"]
+        sync.primaryCalendarID = { "me@example.com" }
+        source.enqueueEvents(.success([
+            makeEvent("x", calendarID: "me@example.com", iCalUID: "u", start: TestDates.date(9, 30), status: .declined),
+            makeEvent("x", calendarID: "aaa", iCalUID: "u", start: TestDates.date(9, 30)),
+        ]))
+        await refresh()
+        #expect(sync.meetings.count == 1)
+        #expect(sync.meetings.first?.isDeclinedBySelf == true)
     }
 
     @Test func clearForgetsMeetingsAndTheCache() async {

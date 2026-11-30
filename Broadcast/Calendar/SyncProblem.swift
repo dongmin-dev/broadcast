@@ -64,7 +64,7 @@ enum GoogleErrorText {
     }
 
     static func shouldShow(_ error: any Error) -> Bool {
-        if error is CancellationError { return false }
+        if error is CancellationError || error is CalendarSync.Superseded { return false }
         return (error as? GoogleCalendarError) != .signInCancelled
     }
 }

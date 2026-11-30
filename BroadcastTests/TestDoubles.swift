@@ -24,10 +24,16 @@ final class TestDefaults {
 @MainActor
 final class TestClock {
     var now: Date
+    private(set) var uptime: TimeInterval = 1000
 
     init(_ now: Date) { self.now = now }
 
-    func advance(_ seconds: TimeInterval) { now = now.addingTimeInterval(seconds) }
+    func advance(_ seconds: TimeInterval) {
+        now = now.addingTimeInterval(seconds)
+        uptime += seconds
+    }
+
+    func setWallClock(_ date: Date) { now = date }
 }
 
 enum TestDates {
@@ -46,13 +52,15 @@ enum TestDates {
 }
 
 func makeEvent(
-    _ eventID: String, calendarID: String = "me@example.com", iCalUID: String? = nil, title: String = "Standup",
+    _ eventID: String, calendarID: String = "me@example.com", iCalUID: String? = nil,
+    recurringEventID: String? = nil, title: String = "Standup",
     start: Date, minutes: Double = 30, status: ResponseStatus = .accepted,
     conferenceURL: URL? = URL(string: "https://meet.google.com/abc-defg-hij"),
     location: String? = nil, description: String? = nil, isAllDay: Bool = false
 ) -> GoogleCalendarEvent {
     GoogleCalendarEvent(
-        eventID: eventID, calendarID: calendarID, iCalUID: iCalUID, title: title, start: start,
+        eventID: eventID, calendarID: calendarID, recurringEventID: recurringEventID, iCalUID: iCalUID,
+        title: title, start: start,
         end: start.addingTimeInterval(minutes * 60), isAllDay: isAllDay, isCancelled: false,
         selfResponseStatus: status, conferenceURL: conferenceURL, location: location, description: description,
         htmlLink: nil)
@@ -80,6 +88,11 @@ final class FakeCalendarSource: CalendarSource {
 
     private let state = Mutex(State())
     private let nextEventsFetchHook = Mutex<(@Sendable () async -> Void)?>(nil)
+    private let nextCalendarsFetchHook = Mutex<(@Sendable () async -> Void)?>(nil)
+
+    func duringNextCalendarsFetch(_ body: @escaping @Sendable () async -> Void) {
+        nextCalendarsFetchHook.withLock { $0 = body }
+    }
 
     func duringNextEventsFetch(_ body: @escaping @Sendable () async -> Void) {
         nextEventsFetchHook.withLock { $0 = body }
@@ -97,7 +110,12 @@ final class FakeCalendarSource: CalendarSource {
     var calendarsCalls: Int { state.withLock { $0.calendarsCalls } }
 
     func calendars() async throws -> [GoogleCalendar] {
-        try state.withLock { state in
+        let hook = nextCalendarsFetchHook.withLock { hook in
+            defer { hook = nil }
+            return hook
+        }
+        await hook?()
+        return try state.withLock { state in
             state.calendarsCalls += 1
             return try state.calendars.get()
         }

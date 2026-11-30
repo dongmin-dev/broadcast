@@ -15,8 +15,9 @@ rings out for about five seconds. Personal use for now.
 Broadcast.xcodeproj        Xcode project (file-system-synchronized groups: add files
                            under Broadcast/ or BroadcastTests/ without touching the project)
 Broadcast/                 App target sources and resources
-  App/                     Entry point, AppDelegate, AppController (wires everything),
-                           main menu, system events (wake, network, day, time zone)
+  App/                     Entry point, AppDelegate, AppModel (sign-in, sync and alarm
+                           wiring, tested with fakes), AppController (status item, menu,
+                           windows), main menu, system events
   Account/                 Google sign-in state (wraps GoogleCalendarKit.GoogleAuth)
   Calendar/                Calendar sync, event-to-meeting mapping, calendar choice
   Alarm/                   AlarmEngine: drives the status item and audio from AlarmPlanner
@@ -77,12 +78,23 @@ at Login. The Dock icon shows only while one of these windows is open.
   midnight plus three hours, so an alarm whose countdown starts before midnight for a
   meeting just after it is not missed. It refreshes every five minutes, on wake, when
   the network comes back, at the day change, on a time-zone change and when the menu
-  opens (at most once a minute). When a fetch fails, the last good list stays in use
+  opens (at most once a minute, measured on a monotonic clock so changing the system
+  clock cannot pause refreshes). Changing the calendar choice discards a fetch that is
+  still running for the old choice. An invite that appears on several watched calendars
+  becomes one meeting: your own (primary) copy decides whether you declined, a video
+  link from any copy is kept, and its ID (iCalUID plus occurrence) stays the same
+  whichever copies are watched, so snoozes stick. When a fetch fails, the last good list stays in use
   (it is also cached across launches) and the menu shows one quiet line: Offline, Can’t
-  Update Calendar, or Sign In to Google Calendar….
+  Update Calendar, or Sign In to Google Calendar…. If Google rejects a session that
+  is still stored, that line and Settings offer Sign In Again. Cached meetings and the
+  calendar choice belong to one Google account; signing in as another account discards
+  them.
 - **Alarm.** `AlarmEngine` asks `AlarmPlanner` what to show and play, using the tune's
-  measured final beat and its length. While the tune plays, the countdown is read from
-  the audio clock, so “is live!” appears when the final beat is heard.
+  measured final beat and its length. Playback starts ahead by the output latency
+  (Bluetooth included), so the beat is *heard* on the start. While the tune plays, the
+  countdown is read from the audio clock, so “is live!” appears when the final beat is
+  heard. If playback fails or is interrupted during the countdown it restarts at the
+  right point; a meeting that is moved, snoozed or muted stops its tune.
   - idle: symbol only
   - countdown: `Standup in 1:31` from the final-beat offset before the start; the red
     background flashes slowly from 0:08 and faster from 0:03 (text stays steady;
@@ -97,8 +109,9 @@ at Login. The Dock icon shows only while one of these windows is open.
   Meeting and Snooze Alarm (per occurrence), plus Mute Alarms for the Rest of Today
   (stored as an expiry at the next local midnight) and Turn Alarms Off/On.
 - **Persistence.** Alarm settings, the planner's per-meeting sound/silent decisions,
-  the calendar choice, volume, onboarding completion and the last meeting list are in
-  `UserDefaults`.
+  the calendar choice, volume, onboarding completion, the last meeting list and the
+  account it belongs to are in `UserDefaults`. Alarms Off and today's mute from earlier
+  builds are carried over.
 
 In Debug builds the menu also has **Run Demo Alarm** (a 20-second countdown through
 the real engine) and **Show Onboarding**.
@@ -110,5 +123,6 @@ xcodebuild -project Broadcast.xcodeproj -scheme Broadcast \
   -destination 'platform=macOS' CODE_SIGN_IDENTITY=- test
 ```
 
-All tests run without Google credentials: sync, engine, onboarding and settings use fake
-calendar sources, sessions, clocks, timers and audio.
+All tests run without Google credentials: sync, engine, onboarding, settings and the
+whole sign-in → calendar choice → sync → alarm path (`AppModelTests`) use fake calendar
+sources, sessions, clocks, timers and audio.

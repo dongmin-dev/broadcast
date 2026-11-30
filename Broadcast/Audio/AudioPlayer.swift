@@ -8,6 +8,7 @@ protocol AlarmAudio: AnyObject {
     var finalBeatOffset: TimeInterval { get }
     var isPlaying: Bool { get }
     var audiblePosition: TimeInterval { get }
+    var outputLatency: TimeInterval { get }
     var volume: Float { get set }
     @discardableResult func play(fromOffset offset: TimeInterval) -> Bool
     func stop()
@@ -59,6 +60,7 @@ final class AudioPlayer: AlarmAudio {
         engine.attach(node)
         try engine.connectNode(node, to: engine.mainMixerNode, format: file.processingFormat)
         engine.prepare()
+        refreshOutputLatency()
         startObservingOutputDevice()
     }
 

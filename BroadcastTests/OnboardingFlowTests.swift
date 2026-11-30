@@ -110,6 +110,21 @@ struct OnboardingFlowTests {
         #expect(flow.step == .calendars)
     }
 
+    @Test func aRejectedSessionStartsAtSignInAndOnlyContinuesAfterSigningInAgain() async {
+        settings.hasCompletedOnboarding = true
+        settings.watchedCalendarIDs = ["me"]
+        session.isSignedIn = true
+        session.accountEmail = "me@example.com"
+        let account = AccountModel(session: session)
+        account.sessionWasRejected()
+        let flow = makeFlow(account: account)
+        #expect(flow.step == .signIn)
+        #expect(!flow.canContinue)
+        await flow.signIn()
+        #expect(session.signInCalls == 1)
+        #expect(flow.step == .done)
+    }
+
     @Test func reopeningWhileSignedInStartsAtWelcome() {
         #expect(OnboardingFlow.initialStep(hasCompletedOnboarding: true, account: .signedIn(email: nil)) == .welcome)
         #expect(OnboardingFlow.initialStep(hasCompletedOnboarding: false, account: .signedOut) == .welcome)

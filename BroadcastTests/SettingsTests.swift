@@ -66,6 +66,39 @@ struct SettingsStoreTests {
         #expect(store.volume == 1)
     }
 
+    @Test func theAccountOwningTheDataSurvivesARelaunch() {
+        let store = storage.makeStore()
+        store.accountDataOwner = "me@example.com"
+        #expect(storage.makeStore().accountDataOwner == "me@example.com")
+        store.accountDataOwner = nil
+        #expect(storage.makeStore().accountDataOwner == nil)
+    }
+
+    @Test func upgradingKeepsAlarmsOffAndTodaysMute() {
+        storage.defaults.set(false, forKey: SettingsStore.Key.legacyAlarmsEnabled)
+        storage.defaults.set(TestDates.date(0, 0), forKey: SettingsStore.Key.legacyMutedDay)
+        let store = SettingsStore(defaults: storage.defaults, now: TestDates.date(9, 0), calendar: TestDates.calendar)
+        #expect(!store.alarmSettings.alarmsEnabled)
+        #expect(store.alarmSettings.mutedThrough == TestDates.date(0, 0, day: 31))
+        #expect(storage.defaults.object(forKey: SettingsStore.Key.legacyAlarmsEnabled) == nil)
+        #expect(storage.defaults.object(forKey: SettingsStore.Key.legacyMutedDay) == nil)
+        #expect(storage.makeStore().alarmSettings == store.alarmSettings)
+    }
+
+    @Test func upgradingDropsAMuteFromAnEarlierDay() {
+        storage.defaults.set(TestDates.date(0, 0, day: 29), forKey: SettingsStore.Key.legacyMutedDay)
+        let store = SettingsStore(defaults: storage.defaults, now: TestDates.date(9, 0), calendar: TestDates.calendar)
+        #expect(store.alarmSettings == AlarmSettings())
+    }
+
+    @Test func legacyKeysDoNotOverrideNewSettings() {
+        var saved = AlarmSettings()
+        saved.alarmsEnabled = true
+        storage.makeStore().alarmSettings = saved
+        storage.defaults.set(false, forKey: SettingsStore.Key.legacyAlarmsEnabled)
+        #expect(storage.makeStore().alarmSettings.alarmsEnabled)
+    }
+
     @Test func unreadableDataFallsBackToDefaults() {
         storage.defaults.set(Data("not json".utf8), forKey: SettingsStore.Key.alarmSettings)
         storage.defaults.set(Data("[1,2".utf8), forKey: SettingsStore.Key.cachedMeetings)
@@ -128,6 +161,40 @@ struct AccountModelTests {
         session.signInResult = .failure(.signInCancelled)
         await account.signIn()
         #expect(account.errorMessage == nil)
+    }
+
+    @Test func aRejectedSessionAsksToSignInAgain() async {
+        let session = FakeAccountSession()
+        session.isSignedIn = true
+        session.accountEmail = "me@example.com"
+        let account = AccountModel(session: session)
+        var changes: [AccountModel.SignedInAccount?] = []
+        account.onAccountChange = { changes.append($0) }
+
+        account.sessionWasRejected()
+        #expect(account.isSignedIn)
+        #expect(account.needsReauthentication)
+        #expect(!account.hasWorkingSession)
+
+        await account.signIn()
+        #expect(!account.needsReauthentication)
+        #expect(account.hasWorkingSession)
+        #expect(changes == [.init(email: "me@example.com")])
+    }
+
+    @Test func aRejectionClearsWhenSyncWorksAgainOrTheSessionEnds() {
+        let session = FakeAccountSession()
+        session.isSignedIn = true
+        let account = AccountModel(session: session)
+        account.sessionWasRejected()
+        account.sessionWasAccepted()
+        #expect(!account.needsReauthentication)
+        account.sessionWasRejected()
+        session.expireSession()
+        account.reload()
+        #expect(!account.needsReauthentication)
+        account.sessionWasRejected()
+        #expect(!account.needsReauthentication)
     }
 
     @Test func anExpiredSessionIsNoticedOnReload() {
@@ -213,6 +280,45 @@ struct CalendarChoiceModelTests {
         await model.load()
         model.confirmDefaultChoice()
         #expect(settings.watchedCalendarIDs == ["me"])
+    }
+
+    @Test func aSecondViewKeepsLoadingWhenTheFirstIsCancelled() async {
+        let model = CalendarChoiceModel(source: source, settings: storage.makeStore())
+        source.setCalendars(.success([calendar("me", "Me", primary: true)]))
+        let (started, startedSignal) = AsyncStream<Void>.makeStream()
+        let (release, releaseSignal) = AsyncStream<Void>.makeStream()
+        source.duringNextCalendarsFetch {
+            startedSignal.yield()
+            for await _ in release { break }
+        }
+        let first = Task { await model.load() }
+        for await _ in started { break }
+        let second = Task { await model.load() }
+        first.cancel()
+        releaseSignal.yield()
+        await second.value
+        #expect(model.loadState == .loaded)
+        #expect(model.calendars.map(\.id) == ["me"])
+    }
+
+    @Test func loadingAgainPicksUpNewCalendars() async {
+        let model = CalendarChoiceModel(source: source, settings: storage.makeStore())
+        source.setCalendars(.success([calendar("me", "Me", primary: true)]))
+        await model.load()
+        source.setCalendars(.success([calendar("me", "Me", primary: true), calendar("new", "New Team")]))
+        await model.load()
+        #expect(model.calendars.map(\.id) == ["me", "new"])
+        #expect(source.calendarsCalls == 2)
+    }
+
+    @Test func aFailedRefreshKeepsTheList() async {
+        let model = CalendarChoiceModel(source: source, settings: storage.makeStore())
+        source.setCalendars(.success([calendar("me", "Me", primary: true)]))
+        await model.load()
+        source.setCalendars(.failure(.offline))
+        await model.load()
+        #expect(model.loadState == .loaded)
+        #expect(model.calendars.count == 1)
     }
 
     @Test func loadFailuresAreShown() async {

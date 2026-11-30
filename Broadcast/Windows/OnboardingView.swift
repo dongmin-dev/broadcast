@@ -98,6 +98,10 @@ private struct SignInStep: View {
                 StepHeader(symbol: "person.crop.circle", title: OnboardingCopy.signInTitle,
                            message: "Finish signing in in your browser, then come back here.")
                 ProgressView().controlSize(.small)
+            case .signedIn where account.needsReauthentication:
+                StepHeader(symbol: "person.crop.circle.badge.exclamationmark",
+                           title: OnboardingCopy.reauthenticateTitle, message: OnboardingCopy.reauthenticate)
+                Button("Sign In with Google", action: signIn)
             case .signedIn(let email):
                 StepHeader(symbol: "person.crop.circle.badge.checkmark", title: "Signed In",
                            message: email.map { "Broadcast is connected to \($0)." }

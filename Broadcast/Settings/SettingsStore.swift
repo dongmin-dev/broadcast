@@ -12,6 +12,9 @@ final class SettingsStore {
         static let volume = "alarmVolume"
         static let hasCompletedOnboarding = "hasCompletedOnboarding"
         static let cachedMeetings = "cachedMeetings"
+        static let accountDataOwner = "accountDataOwner"
+        static let legacyAlarmsEnabled = "alarmsEnabled"
+        static let legacyMutedDay = "alarmsMutedDay"
     }
 
     static let volumeRange: ClosedRange<Float> = 0...1
@@ -24,6 +27,7 @@ final class SettingsStore {
     private var storedVolume: Float
     private var storedHasCompletedOnboarding: Bool
     private var storedCachedMeetings: [Meeting]
+    private var storedAccountDataOwner: String?
 
     var alarmSettings: AlarmSettings {
         get { storedAlarmSettings }
@@ -84,9 +88,23 @@ final class SettingsStore {
         }
     }
 
-    init(defaults: UserDefaults = .standard) {
+    var accountDataOwner: String? {
+        get { storedAccountDataOwner }
+        set {
+            guard newValue != storedAccountDataOwner else { return }
+            storedAccountDataOwner = newValue
+            if let newValue {
+                defaults.set(newValue, forKey: Key.accountDataOwner)
+            } else {
+                defaults.removeObject(forKey: Key.accountDataOwner)
+            }
+        }
+    }
+
+    init(defaults: UserDefaults = .standard, now: Date = .now, calendar: Calendar = .autoupdatingCurrent) {
         self.defaults = defaults
-        storedAlarmSettings = Self.load(AlarmSettings.self, from: defaults, key: Key.alarmSettings) ?? AlarmSettings()
+        storedAlarmSettings = Self.load(AlarmSettings.self, from: defaults, key: Key.alarmSettings)
+            ?? Self.migratedAlarmSettings(from: defaults, now: now, calendar: calendar)
         storedPlannerState = Self.load(AlarmPlannerState.self, from: defaults, key: Key.plannerState)
             ?? AlarmPlannerState()
         storedWatchedCalendarIDs = (defaults.array(forKey: Key.watchedCalendarIDs) as? [String]).map(Set.init)
@@ -94,6 +112,20 @@ final class SettingsStore {
         storedHasCompletedOnboarding = defaults.bool(forKey: Key.hasCompletedOnboarding)
         storedCachedMeetings = (Self.load([StoredMeeting].self, from: defaults, key: Key.cachedMeetings) ?? [])
             .map(\.meeting)
+        storedAccountDataOwner = defaults.string(forKey: Key.accountDataOwner)
+        if defaults.data(forKey: Key.alarmSettings) == nil { store(storedAlarmSettings, forKey: Key.alarmSettings) }
+        defaults.removeObject(forKey: Key.legacyAlarmsEnabled)
+        defaults.removeObject(forKey: Key.legacyMutedDay)
+    }
+
+    static func migratedAlarmSettings(from defaults: UserDefaults, now: Date, calendar: Calendar) -> AlarmSettings {
+        var settings = AlarmSettings()
+        if let enabled = defaults.object(forKey: Key.legacyAlarmsEnabled) as? Bool { settings.alarmsEnabled = enabled }
+        if let mutedDay = defaults.object(forKey: Key.legacyMutedDay) as? Date {
+            let mutedThrough = AlarmSettings.endOfDay(containing: mutedDay, calendar: calendar)
+            if now < mutedThrough { settings.mutedThrough = mutedThrough }
+        }
+        return settings
     }
 
     private static func clampedVolume(_ value: Float) -> Float {
