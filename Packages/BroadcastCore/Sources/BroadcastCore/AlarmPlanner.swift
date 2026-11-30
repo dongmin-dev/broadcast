@@ -50,7 +50,7 @@ public struct AlarmPlannerState: Codable, Sendable, Equatable, Hashable {
         var to: Date?
 
         func contains(_ date: Date) -> Bool {
-            from <= date && to.map { date < $0 } ?? true
+            from <= date && to.map { date <= $0 } ?? true
         }
     }
 
@@ -236,7 +236,7 @@ public enum AlarmPlanner {
             result.focusedMeetingID = owner.id
             countdownStart = owner.start
         } else {
-            if let ringingOutOwner = owner {
+            if let ringingOutOwner = owner, playingTune.map({ $0 == AlarmTune(ringingOutOwner) }) ?? true {
                 result.audio = .keepPlaying(meetingID: ringingOutOwner.id)
                 result.audioTune = AlarmTune(ringingOutOwner)
             }

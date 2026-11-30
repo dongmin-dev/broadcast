@@ -401,6 +401,29 @@ private func userVisibleFields(_ p: AlarmPresentation) -> [String] {
         #expect(plan([moved], -40, playing: "a").audio == .keepPlaying(meetingID: "a"))
     }
 
+    @Test func ringOutOfMovedMeetingIsNotKeptForOldTune() {
+        let original = mtg("a", at: 0)
+        let p1 = plan([original], -50)
+        let moved = mtg("a", at: -45)
+        let p2 = plan([moved], -44, playingTune: AlarmTune(original), state: p1.state)
+        #expect(p2.audio == .none)
+        #expect(plan([moved], -44, playingTune: AlarmTune(moved), state: p1.state).audio == .keepPlaying(meetingID: "a"))
+        #expect(plan([moved], -44, state: p1.state).audio == .keepPlaying(meetingID: "a"))
+    }
+
+    @Test func muteEndingExactlyAtStartKeepsThatTuneFromCounting() {
+        let a = mtg("a", at: 0)
+        let b = mtg("b", "Beta", at: 20)
+        let muted = AlarmSettings(mutedThrough: at(0))
+        let p1 = plan([a, b], -100, settings: muted)
+        #expect(p1.nextWakeDate == at(0))
+        let p2 = plan([a, b], 0, settings: muted, state: p1.state)
+        #expect(p2.audio == .play(offset: beat - 20, meetingID: "b"))
+        #expect(p2.text == "Beta in 0:20")
+        let p3 = plan([a, b], 0.01, settings: muted, state: p1.state)
+        #expect(p3.audio.meetingID == "b")
+    }
+
     @Test func tuneMutedThroughItsStartDoesNotSilenceNextAlarmAfterMuteEnds() {
         let a = mtg("a", at: 0)
         let b = mtg("b", "Beta", at: 20)
