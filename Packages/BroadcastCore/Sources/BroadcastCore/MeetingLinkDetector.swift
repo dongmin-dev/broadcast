@@ -1,24 +1,9 @@
 import Foundation
 
-/// An online meeting provider recognised in free text (location / notes).
-///
-/// Path rules are written as paths, e.g. `/j/`, `/*/j.php`, `/#`, and compared segment by
-/// segment, case-insensitively:
-/// - a segment `*` matches any one segment, `#` matches one all-digit segment, any other
-///   segment must be equal;
-/// - a rule ending in `/` additionally requires at least one more segment after it
-///   (`/j/` matches `/j/123` but not `/j/`);
-/// - the URL path may have more segments than the rule (rules are prefixes).
 public struct MeetingProvider: Sendable, Equatable {
     public let name: String
-    /// Hosts that belong to the provider. A URL matches when its host equals one of these
-    /// or is a subdomain of it (`company.zoom.us` matches `zoom.us`). Stored lowercased.
     public let hosts: [String]
-    /// If non-empty, the URL path must match one of these (the provider's join routes), so a
-    /// link to a marketing page is not mistaken for a meeting. If empty, any non-root path
-    /// matches (for hosts that only serve meetings). Stored normalised (lowercased, leading `/`).
     public let pathPrefixes: [String]
-    /// Paths that never match even if `pathPrefixes` allows them. Same syntax, normalised.
     public let excludedPathPrefixes: [String]
 
     private let rules: [PathRule]
@@ -44,46 +29,70 @@ public struct MeetingProvider: Sendable, Equatable {
         guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
               let host = url.host()?.lowercased() else { return false }
         guard hosts.contains(where: { host == $0 || host.hasSuffix("." + $0) }) else { return false }
-        let segments = url.path().lowercased().split(separator: "/", omittingEmptySubsequences: true).map(String.init)
-        // A bare domain is never a meeting room.
-        guard !segments.isEmpty else { return false }
-        if exclusions.contains(where: { $0.matches(segments) }) { return false }
-        return rules.isEmpty || rules.contains { $0.matches(segments) }
+        let pathSegments = url.path().lowercased().split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        let isBareDomain = pathSegments.isEmpty
+        guard !isBareDomain else { return false }
+        if exclusions.contains(where: { $0.matches(pathSegments) }) { return false }
+        let servesOnlyMeetings = rules.isEmpty
+        return servesOnlyMeetings || rules.contains { $0.matches(pathSegments) }
     }
 }
 
-/// One normalised path rule (see `MeetingProvider`).
 private struct PathRule: Sendable, Equatable {
-    let segments: [String]
-    let requiresMore: Bool
+    enum Segment: Sendable, Equatable {
+        case anySegment
+        case digitsOnly
+        case literal(String)
+
+        static let anySegmentSymbol = "*"
+        static let digitsOnlySymbol = "#"
+
+        init(_ text: String) {
+            switch text {
+            case Self.anySegmentSymbol: self = .anySegment
+            case Self.digitsOnlySymbol: self = .digitsOnly
+            default: self = .literal(text)
+            }
+        }
+
+        var text: String {
+            switch self {
+            case .anySegment: Self.anySegmentSymbol
+            case .digitsOnly: Self.digitsOnlySymbol
+            case .literal(let text): text
+            }
+        }
+
+        func matches(_ pathSegment: String) -> Bool {
+            switch self {
+            case .anySegment: true
+            case .digitsOnly: !pathSegment.isEmpty && pathSegment.allSatisfy { $0.isASCII && $0.isNumber }
+            case .literal(let text): text == pathSegment
+            }
+        }
+    }
+
+    let segments: [Segment]
+    let requiresAnotherSegment: Bool
 
     init(_ raw: String) {
         let lower = raw.lowercased().trimmingCharacters(in: .whitespaces)
-        segments = lower.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
-        requiresMore = lower.hasSuffix("/")
+        segments = lower.split(separator: "/", omittingEmptySubsequences: true).map { Segment(String($0)) }
+        requiresAnotherSegment = lower.hasSuffix("/") && !segments.isEmpty
     }
 
     var normalized: String {
-        "/" + segments.joined(separator: "/") + (requiresMore && !segments.isEmpty ? "/" : "")
+        "/" + segments.map(\.text).joined(separator: "/") + (requiresAnotherSegment ? "/" : "")
     }
 
-    func matches(_ path: [String]) -> Bool {
-        guard path.count >= segments.count + (requiresMore ? 1 : 0) else { return false }
-        for (rule, seg) in zip(segments, path) {
-            switch rule {
-            case "*": continue
-            case "#": if seg.isEmpty || !seg.allSatisfy(\.isASCII) || !seg.allSatisfy(\.isNumber) { return false }
-            default: if rule != seg { return false }
-            }
-        }
-        return true
+    func matches(_ pathSegments: [String]) -> Bool {
+        let minimumCount = segments.count + (requiresAnotherSegment ? 1 : 0)
+        guard pathSegments.count >= minimumCount else { return false }
+        return zip(segments, pathSegments).allSatisfy { $0.matches($1) }
     }
 }
 
-/// Decides whether a meeting has an online meeting link and exposes that link.
 public enum MeetingLinkDetector {
-    /// The single list of known providers. Add new providers here. Providers whose hosts also
-    /// serve marketing pages are restricted to their join routes.
     public static let providers: [MeetingProvider] = [
         MeetingProvider(name: "Zoom", hosts: ["zoom.us", "zoom.com", "zoomgov.com"],
                         pathPrefixes: ["/j/", "/my/", "/s/", "/w/", "/wc/"]),
@@ -115,13 +124,10 @@ public enum MeetingLinkDetector {
         MeetingProvider(name: "Livestorm", hosts: ["app.livestorm.co"], pathPrefixes: ["/p/"]),
     ]
 
-    /// Whether the meeting has an online meeting link.
     public static func hasMeetingLink(_ meeting: Meeting) -> Bool {
         meetingLink(for: meeting) != nil
     }
 
-    /// The meeting link: `conferenceURL` if set, else the first known-provider URL in
-    /// `location`, else in `notes`.
     public static func meetingLink(for meeting: Meeting) -> URL? {
         if let url = meeting.conferenceURL { return url }
         if let location = meeting.location, let url = providerURL(in: location) { return url }
@@ -129,19 +135,15 @@ public enum MeetingLinkDetector {
         return nil
     }
 
-    /// The first URL in `text` that belongs to a known provider. HTML character references
-    /// (`&amp;`, `&#38;`, `&#x26;`, …) are decoded first, so links from HTML notes keep
-    /// their query parameters intact.
     public static func providerURL(in text: String) -> URL? {
+        // NSDataDetector returns href values from HTML verbatim, without decoding entities such as &amp;.
         urls(in: decodeHTMLEntities(text)).first { provider(for: $0) != nil }
     }
 
-    /// The known provider a URL belongs to, if any.
     public static func provider(for url: URL) -> MeetingProvider? {
         providers.first { $0.matches(url) }
     }
 
-    /// All web links found in `text`, in order of appearance.
     static func urls(in text: String) -> [URL] {
         guard !text.isEmpty,
               let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
@@ -154,8 +156,6 @@ public enum MeetingLinkDetector {
         "amp": "&", "lt": "<", "gt": ">", "quot": "\"", "apos": "'", "nbsp": " ",
     ]
 
-    /// Decodes HTML character references (named ones relevant to links, and numeric ones).
-    /// Unknown references are left as they are.
     static func decodeHTMLEntities(_ text: String) -> String {
         guard text.contains("&") else { return text }
         var out = ""
