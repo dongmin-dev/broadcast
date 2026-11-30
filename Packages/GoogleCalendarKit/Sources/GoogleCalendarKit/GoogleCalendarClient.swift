@@ -1,13 +1,9 @@
 import Foundation
 import os
 
-/// How the client retries rate-limited and transient server errors.
 public struct RetryPolicy: Sendable, Hashable {
-    /// Retries after the first attempt.
     public var maxRetries: Int
-    /// Delay before the first retry; doubles each time.
     public var baseDelay: Duration
-    /// Longest delay the client will wait. A larger `Retry-After` is not waited for.
     public var maxDelay: Duration
 
     public init(maxRetries: Int = 3, baseDelay: Duration = .milliseconds(500), maxDelay: Duration = .seconds(16)) {
@@ -20,7 +16,6 @@ public struct RetryPolicy: Sendable, Hashable {
     public static let none = RetryPolicy(maxRetries: 0)
 }
 
-/// Reads calendars and events through the Google Calendar API v3.
 public struct GoogleCalendarClient: Sendable {
     private let tokens: any AccessTokenProvider
     private let transport: any HTTPTransport
@@ -30,14 +25,8 @@ public struct GoogleCalendarClient: Sendable {
     private let now: @Sendable () -> Date
     private let pageSize: Int
     private static let logger = Logger(subsystem: "GoogleCalendarKit", category: "GoogleCalendarClient")
-    /// Safety stop for runaway paging.
     static let maxPages = 100
 
-    /// - Parameters:
-    ///   - auth: Usually the app's ``GoogleAuth``.
-    ///   - transport: HTTP transport. Defaults to `URLSession.shared`.
-    ///   - retryPolicy: Backoff for 429 / rate-limit 403 / 5xx responses.
-    ///   - allDayTimeZone: Time zone in which all-day dates start at midnight. Defaults to the current one.
     public init(
         auth: any AccessTokenProvider,
         transport: any HTTPTransport = URLSessionTransport(),
@@ -66,14 +55,6 @@ public struct GoogleCalendarClient: Sendable {
         self.sleep = sleep
     }
 
-    // MARK: Public API
-
-    /// All calendars in the user's calendar list, including ones hidden in the Google
-    /// Calendar UI (see ``GoogleCalendar/isHidden``).
-    ///
-    /// Every request of one call uses the same sign-in session. If the user signs out or
-    /// switches accounts meanwhile, it throws ``GoogleCalendarError/sessionChanged``
-    /// rather than returning a mix of accounts.
     public func calendars() async throws -> [GoogleCalendar] {
         try await withSession { session in try await calendars(session: session) }
     }
@@ -92,17 +73,12 @@ public struct GoogleCalendarClient: Sendable {
         throw GoogleCalendarError.tooManyResults
     }
 
-    /// Events overlapping `start..<end` on the given calendars, with recurring events
-    /// expanded into instances, sorted by start time. Cancelled events are omitted unless
-    /// `includeCancelled` is `true` (they then come back with `isCancelled == true` when
-    /// Google still returns their times).
     public func events(
         calendarIDs: some Sequence<String>,
         from start: Date,
         to end: Date,
         includeCancelled: Bool = false
     ) async throws -> [GoogleCalendarEvent] {
-        // An empty or reversed interval contains nothing.
         guard start < end else { return [] }
         let ids = Array(Set(calendarIDs)).sorted()
         guard !ids.isEmpty else { return [] }
@@ -123,10 +99,7 @@ public struct GoogleCalendarClient: Sendable {
         }
     }
 
-    /// Google filters all-day events at midnight in each *calendar's* time zone, while
-    /// this client maps them to midnight in `allDayTimeZone`. The query window is widened
-    /// by this much on both sides (more than any UTC offset difference) and the requested
-    /// overlap is reapplied after mapping.
+    // Google filters all-day events at midnight in each calendar's own time zone.
     static let allDayQueryPadding: TimeInterval = 26 * 3600
 
     func events(session: String, calendarID: String, from start: Date, to end: Date, includeCancelled: Bool) async throws -> [GoogleCalendarEvent] {
@@ -156,17 +129,11 @@ public struct GoogleCalendarClient: Sendable {
         }
     }
 
-    /// Same rule as the API's timeMin/timeMax: ends after `from` and starts before `to`.
-    /// Zero-length events count when they start inside the range.
     static func overlaps(_ event: GoogleCalendarEvent, from start: Date, to end: Date) -> Bool {
         guard event.start < end else { return false }
         return event.end > start || (event.end <= event.start && event.start >= start)
     }
 
-    // MARK: Requests
-
-    /// Builds a URL under the Calendar API base, percent-encoding each path segment
-    /// (calendar IDs contain `@` and `#`).
     static func url(path: [String], query: [(String, String)]) -> URL {
         let base = GoogleEndpoints.calendarAPI.absoluteString
         let encodedPath = path.map(FormEncoding.escape).joined(separator: "/")
@@ -174,8 +141,6 @@ public struct GoogleCalendarClient: Sendable {
         return URL(string: "\(base)/\(encodedPath)\(queryString)")!
     }
 
-    /// Runs `body` with the current session ID and discards its result if the session
-    /// ended before it finished.
     private func withSession<T: Sendable>(_ body: (String) async throws -> T) async throws -> T {
         let session = try await tokens.accessToken(forceRefresh: false, session: nil).sessionID
         let result = try await body(session)
@@ -193,8 +158,6 @@ public struct GoogleCalendarClient: Sendable {
         }
     }
 
-    /// GET with bearer token: refresh-and-retry once on 401; back off on rate limits and 5xx.
-    /// Every token comes from `session`; a session change surfaces as `sessionChanged`.
     private func authorizedData(for url: URL, session: String) async throws -> Data {
         var refreshedAfter401 = false
         var retries = 0
@@ -216,7 +179,6 @@ public struct GoogleCalendarClient: Sendable {
                     retries += 1
                     Self.logger.info("HTTP \(status) from Calendar API; retry \(retries) after \(delay)")
                     try await sleep(delay)
-                    // The access token may have expired while waiting.
                     token = try await tokens.accessToken(forceRefresh: false, session: session).value
                     continue
                 }
@@ -241,8 +203,6 @@ public struct GoogleCalendarClient: Sendable {
 
     private func delay(forRetry attempt: Int, retryAfter: TimeInterval?) -> Duration? {
         if let retryAfter {
-            // `retryAfter` is finite and non-negative (see `RetryAfter.parse`);
-            // compare in seconds before converting so huge values cannot overflow.
             let components = retryPolicy.maxDelay.components
             let maxSeconds = Double(components.seconds) + Double(components.attoseconds) / 1e18
             guard retryAfter <= maxSeconds else { return nil }
@@ -253,7 +213,6 @@ public struct GoogleCalendarClient: Sendable {
     }
 }
 
-/// `{"error": {"code": 403, "message": "...", "errors": [{"reason": "rateLimitExceeded"}]}}`
 struct APIErrorBody: Decodable {
     struct Inner: Decodable {
         struct Item: Decodable { let reason: String? }

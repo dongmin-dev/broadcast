@@ -57,7 +57,6 @@ struct AuthorizationURLTests {
         #expect(query["access_type"] == "offline")
         #expect(query["prompt"] == "consent")
         #expect(query["login_hint"] == nil)
-        // The client secret never goes into the browser URL.
         #expect(!url.absoluteString.contains("test-secret"))
         #expect(query["client_secret"] == nil)
     }

@@ -11,7 +11,7 @@ private func makeClient(
     retry: RetryPolicy = RetryPolicy(maxRetries: 2, baseDelay: .zero),
     pageSize: Int = 250,
     sleeps: Recorder<Duration>? = nil,
-    now: Date = Date(timeIntervalSince1970: 1_795_478_400)
+    now: Date = utc("2026-11-24T00:00:00Z")
 ) -> GoogleCalendarClient {
     GoogleCalendarClient(auth: tokens, transport: transport, retryPolicy: retry, allDayTimeZone: seoul,
                          pageSize: pageSize, sleep: { duration in sleeps?.append(duration) }, now: { now })
@@ -106,7 +106,7 @@ struct EventDecodingTests {
         #expect(event.title == "Standup")
         #expect(event.calendarID == "primary")
         #expect(event.iCalUID == "timed1@google.com")
-        #expect(event.start == Date(timeIntervalSince1970: 1_795_482_000)) // 2026-11-24T01:00:00Z
+        #expect(event.start == utc("2026-11-24T01:00:00Z"))
         #expect(event.end.timeIntervalSince(event.start) == 15 * 60)
         #expect(!event.isAllDay)
         #expect(!event.isCancelled)
@@ -134,14 +134,14 @@ struct EventDecodingTests {
     func cancelled() throws {
         let event = try #require(try decodeFixture()["cancelled1"])
         #expect(event.isCancelled)
-        #expect(event.start == Date(timeIntervalSince1970: 1_795_482_000))
+        #expect(event.start == utc("2026-11-24T01:00:00Z"))
     }
 
     @Test("Declined event with fractional seconds")
     func declined() throws {
         let event = try #require(try decodeFixture()["declined1"])
         #expect(event.selfResponseStatus == .declined)
-        #expect(event.start == Date(timeIntervalSince1970: 1_795_482_000 + 4.5 * 3600))
+        #expect(event.start == utc("2026-11-24T05:30:00Z"))
         #expect(event.conferenceURL == nil)
     }
 
@@ -171,7 +171,7 @@ struct EventDecodingTests {
 
 @Suite("GoogleCalendarClient")
 struct GoogleCalendarClientTests {
-    let from = Date(timeIntervalSince1970: 1_795_478_400) // 2026-11-24T00:00:00Z
+    let from = utc("2026-11-24T00:00:00Z")
     var to: Date { from.addingTimeInterval(86_400) }
 
     @Test("Lists calendars across pages")
@@ -203,7 +203,6 @@ struct GoogleCalendarClientTests {
         let query = queryItems(request.url!)
         #expect(query["singleEvents"] == "true")
         #expect(query["orderBy"] == "startTime")
-        // Padded by 26 h on both sides so all-day events in other calendar time zones are found.
         #expect(query["timeMin"] == "2026-11-22T22:00:00Z")
         #expect(query["timeMax"] == "2026-11-26T02:00:00Z")
         #expect(query["maxResults"] == "250")
@@ -218,7 +217,7 @@ struct GoogleCalendarClientTests {
         #expect(url.path == "/calendar/v3/calendars/en.japanese#holiday@group.v.calendar.google.com/events")
     }
 
-    @Test("Follows nextPageToken until the last page")
+    @Test("Follows nextPageToken, including tokens containing + / =, until the last page")
     func paging() async throws {
         let transport = StubTransport { request in
             let token = queryItems(request.url!)["pageToken"]
@@ -235,7 +234,6 @@ struct GoogleCalendarClientTests {
         let events = try await makeClient(transport, pageSize: 2).events(calendarIDs: ["primary"], from: from, to: to)
         #expect(events.map(\.eventID) == ["a", "b", "c", "d"])
         #expect(transport.requests.count == 3)
-        // A page token containing + / = survives encoding.
         #expect(transport.requests[1].url?.query(percentEncoded: true)?.contains("pageToken=t%2B2%2F%3D%3D") == true)
         #expect(queryItems(transport.requests[0].url!)["maxResults"] == "2")
     }
@@ -366,9 +364,8 @@ struct GoogleCalendarClientTests {
 
     @Test("All-day events from a calendar in another time zone are matched in allDayTimeZone")
     func allDayAcrossTimeZones() async throws {
-        // Seoul morning: 2026-11-24 00:00–12:00 KST = 2026-11-23T15:00Z – 2026-11-24T03:00Z.
-        let morningStart = Date(timeIntervalSince1970: 1_795_478_400 - 9 * 3600)
-        let morningEnd = morningStart.addingTimeInterval(12 * 3600)
+        let seoulMidnight = utc("2026-11-23T15:00:00Z")
+        let seoulNoon = utc("2026-11-24T03:00:00Z")
         let transport = StubTransport { _ in
             (200, [:], json(#"""
             {"timeZone":"America/Los_Angeles","items":[
@@ -380,7 +377,7 @@ struct GoogleCalendarClientTests {
             ]}
             """#))
         }
-        let events = try await makeClient(transport).events(calendarIDs: ["la@example.com"], from: morningStart, to: morningEnd)
+        let events = try await makeClient(transport).events(calendarIDs: ["la@example.com"], from: seoulMidnight, to: seoulNoon)
         #expect(events.map(\.eventID) == ["today", "timed-inside"])
     }
 
@@ -433,8 +430,6 @@ struct GoogleCalendarClientTests {
         #expect(sleeps.values == [.milliseconds(100), .milliseconds(200)])
     }
 
-    // MARK: Sessions
-
     @Test("A session change between pages throws sessionChanged instead of mixing accounts")
     func sessionChangeBetweenPages() async throws {
         let tokens = StubTokens()
@@ -473,8 +468,6 @@ struct GoogleCalendarClientTests {
         #expect(tokens.forcedRefreshes == 0)
     }
 
-    // MARK: Ranges
-
     @Test("Empty and reversed ranges return nothing without requests")
     func emptyRanges() async throws {
         let transport = StubTransport { _ in
@@ -486,12 +479,9 @@ struct GoogleCalendarClientTests {
         #expect(transport.requests.isEmpty)
     }
 
-    // MARK: Retry-After dates
-
-    @Test("Retry-After as an HTTP-date is waited for")
+    @Test("Retry-After as an HTTP-date is waited for, measured from the client clock")
     func retryAfterHTTPDate() async throws {
         let sleeps = Recorder<Duration>()
-        // `now` is 2026-11-24T00:00:00Z.
         let transport = StubTransport { _ in (503, ["Retry-After": "Tue, 24 Nov 2026 00:00:10 GMT"], Data()) }
         await #expect(throws: GoogleCalendarError.http(status: 503, message: nil)) {
             try await makeClient(transport, sleeps: sleeps).calendars()
@@ -515,15 +505,13 @@ struct GoogleCalendarClientTests {
         ("Tuesday, 24-Nov-26 00:00:30 GMT", 30.0), ("Tue Nov 24 00:00:05 2026", 5.0),
     ])
     func retryAfterParsing(header: String, expected: Double) {
-        #expect(RetryAfter.parse(header, now: Date(timeIntervalSince1970: 1_795_478_400)) == expected)
+        #expect(RetryAfter.parse(header, now: utc("2026-11-24T00:00:00Z")) == expected)
     }
 
     @Test("Unparseable Retry-After values are ignored", arguments: ["soon", "", "Tue, 99 Nov 2026 00:00:00 GMT"])
     func retryAfterInvalid(header: String) {
         #expect(RetryAfter.parse(header, now: Date()) == nil)
     }
-
-    // MARK: Event identity
 
     @Test("The same Google event ID in two calendars yields distinct event IDs")
     func identityAcrossCalendars() async throws {

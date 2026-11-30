@@ -2,19 +2,12 @@ import Foundation
 import Security
 import Synchronization
 
-/// Secure key-value storage for OAuth credentials. The production implementation is
-/// ``KeychainCredentialStore``; tests use ``InMemoryCredentialStore``.
 public protocol CredentialStore: Sendable {
     func data(forKey key: String) throws -> Data?
     func setData(_ data: Data, forKey key: String) throws
     func removeData(forKey key: String) throws
 }
 
-/// Stores items as generic passwords in the Keychain.
-///
-/// It prefers the data protection keychain. When the process lacks the entitlement for it
-/// (e.g. an ad-hoc signed debug build, `errSecMissingEntitlement`), it falls back to the
-/// login keychain.
 public struct KeychainCredentialStore: CredentialStore {
     public let service: String
     private let api: KeychainAPI
@@ -38,8 +31,6 @@ public struct KeychainCredentialStore: CredentialStore {
         return query
     }
 
-    /// Runs `body` against the data protection keychain, falling back to the file keychain
-    /// when the process lacks the entitlement for it.
     private func withKeychain<T>(_ body: (_ dataProtection: Bool) throws -> T) throws -> T {
         do {
             return try body(true)
@@ -61,9 +52,7 @@ public struct KeychainCredentialStore: CredentialStore {
     }
 
     public func data(forKey key: String) throws -> Data? {
-        // Without the entitlement, a data protection lookup can report "not found" (rather
-        // than errSecMissingEntitlement) while writes fell back to the file keychain, so a
-        // miss there is not final: always look in the file keychain too.
+        // Without the entitlement, data protection lookups report errSecItemNotFound, not errSecMissingEntitlement.
         let protected: Data?
         do {
             protected = try read(key: key, dataProtection: true)
@@ -91,7 +80,6 @@ public struct KeychainCredentialStore: CredentialStore {
             guard status == errSecSuccess else { throw GoogleCalendarError.keychain(status) }
             return dataProtection
         }
-        // Don't leave an older copy in the file keychain that a later read could return.
         if wroteToDataProtection { try? delete(key: key, dataProtection: false) }
     }
 
@@ -102,18 +90,15 @@ public struct KeychainCredentialStore: CredentialStore {
         }
     }
 
-    /// Deletes the item from both keychains.
     public func removeData(forKey key: String) throws {
         do {
             try delete(key: key, dataProtection: true)
         } catch GoogleCalendarError.keychain(errSecMissingEntitlement) {
-            // Nothing can be stored there either.
         }
         try delete(key: key, dataProtection: false)
     }
 }
 
-/// The Security framework calls the Keychain store makes; replaceable in tests.
 struct KeychainAPI: Sendable {
     var copyMatching: @Sendable (_ query: [String: Any]) -> (OSStatus, Data?)
     var add: @Sendable (_ attributes: [String: Any]) -> OSStatus
@@ -132,7 +117,6 @@ struct KeychainAPI: Sendable {
     )
 }
 
-/// A non-persistent store for tests and SwiftUI previews.
 public final class InMemoryCredentialStore: CredentialStore {
     private let storage: Mutex<[String: Data]>
 
@@ -153,7 +137,6 @@ public final class InMemoryCredentialStore: CredentialStore {
     }
 }
 
-/// What the package persists for a signed-in account.
 struct StoredCredential: Codable, Sendable, Equatable {
     static let storageKey = "google-oauth-credential"
 
@@ -162,9 +145,7 @@ struct StoredCredential: Codable, Sendable, Equatable {
     var refreshToken: String
     var grantedScopes: [String]
     var email: String?
-    /// OAuth client the tokens were issued to. A credential for another client is not restored.
     var clientID: String?
-    /// Identifies one sign-in. Survives token refresh; a new sign-in gets a new one.
     var sessionID: String
 
     init(
@@ -199,7 +180,6 @@ struct StoredCredential: Codable, Sendable, Equatable {
         accessTokenExpiry.timeIntervalSince(now) > leeway
     }
 
-    /// Whether this credential was issued to `configuration`'s client and covers its scopes.
     func isCompatible(with configuration: GoogleAuthConfiguration) -> Bool {
         clientID == configuration.clientID && configuration.scopes.allSatisfy(grantedScopes.contains)
     }

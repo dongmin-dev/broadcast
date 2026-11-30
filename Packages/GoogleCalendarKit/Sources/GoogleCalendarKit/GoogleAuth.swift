@@ -2,10 +2,8 @@ import Foundation
 import Observation
 import os
 
-/// An OAuth access token and the sign-in session it belongs to.
 public struct AccessToken: Sendable, Hashable {
     public var value: String
-    /// Stable for one sign-in (it survives token refresh); changes on sign-out or re-sign-in.
     public var sessionID: String
 
     public init(value: String, sessionID: String) {
@@ -14,31 +12,16 @@ public struct AccessToken: Sendable, Hashable {
     }
 }
 
-/// Supplies OAuth access tokens to ``GoogleCalendarClient``.
 public protocol AccessTokenProvider: Sendable {
-    /// Returns a valid access token, refreshing it first when it is about to expire or
-    /// when `forceRefresh` is `true` (used after the API answered 401).
-    ///
-    /// With a non-nil `session`, throws ``GoogleCalendarError/sessionChanged`` (or
-    /// ``GoogleCalendarError/notSignedIn``) instead of returning a token of another session.
     func accessToken(forceRefresh: Bool, session: String?) async throws -> AccessToken
-    /// Whether `sessionID` is still the signed-in session.
     func isCurrentSession(_ sessionID: String) async -> Bool
 }
 
-/// Google sign-in, token storage and refresh.
-///
-/// Observable on the main actor, so a settings view can read ``isSignedIn`` and
-/// ``accountEmail`` directly. Tokens live in the Keychain (by default) and access tokens
-/// are refreshed automatically; concurrent refreshes are coalesced into one request.
 @MainActor
 @Observable
 public final class GoogleAuth: AccessTokenProvider {
-    /// Whether a refresh token is stored.
     public private(set) var isSignedIn: Bool
-    /// Email address of the signed-in account (the primary calendar's ID), for display.
     public private(set) var accountEmail: String?
-    /// Whether ``signIn()`` is running (waiting for an earlier revocation or the browser).
     public private(set) var isSigningIn = false
 
     public let configuration: GoogleAuthConfiguration
@@ -47,7 +30,6 @@ public final class GoogleAuth: AccessTokenProvider {
     @ObservationIgnored private var refreshTask: Task<StoredCredential, any Error>?
     @ObservationIgnored private var refreshGeneration = 0
     @ObservationIgnored private var signInTask: Task<Void, any Error>?
-    /// The last revocation request; later ones chain after it.
     @ObservationIgnored private var pendingRevocation: Task<Void, Never>?
     @ObservationIgnored private let store: any CredentialStore
     @ObservationIgnored private let endpoint: OAuthEndpoint
@@ -56,12 +38,6 @@ public final class GoogleAuth: AccessTokenProvider {
     @ObservationIgnored private let now: @Sendable () -> Date
     private static let logger = Logger(subsystem: "GoogleCalendarKit", category: "GoogleAuth")
 
-    /// - Parameters:
-    ///   - configuration: OAuth client values.
-    ///   - store: Where tokens are kept. Defaults to the Keychain under `configuration.keychainService`.
-    ///   - transport: HTTP transport. Defaults to `URLSession.shared`.
-    ///   - userAgent: Presents the consent page. Defaults to the browser + loopback listener.
-    ///   - now: Clock, for tests.
     public init(
         configuration: GoogleAuthConfiguration,
         store: (any CredentialStore)? = nil,
@@ -82,8 +58,6 @@ public final class GoogleAuth: AccessTokenProvider {
         } catch {
             Self.logger.error("Could not load stored Google credential: \(String(describing: error), privacy: .public)")
         }
-        // A credential from another OAuth client, or one missing a now-required scope,
-        // would only fail later; drop it so the user is asked to sign in again.
         if let loaded = restored, !loaded.isCompatible(with: configuration) {
             Self.logger.notice("Stored Google credential does not match the client ID or scopes; discarding it")
             try? store.removeCredential()
@@ -94,12 +68,6 @@ public final class GoogleAuth: AccessTokenProvider {
         accountEmail = restored?.email
     }
 
-    // MARK: Sign in / out
-
-    /// Opens Google's consent page in the browser, waits for the redirect, exchanges the
-    /// code for tokens and stores them. Cancelling the calling task cancels the sign-in.
-    /// If a sign-out's revocation request is still running, waits for it first, so that
-    /// a late revocation cannot invalidate the new tokens.
     public func signIn() async throws {
         guard signInTask == nil else { throw GoogleCalendarError.signInInProgress }
         let task = Task { try await performSignIn() }
@@ -160,28 +128,28 @@ public final class GoogleAuth: AccessTokenProvider {
             clientID: configuration.clientID
         )
         newCredential.email = try? await fetchAccountEmail(accessToken: tokens.accessToken)
-        // signOut() may have run during the last suspension; it cancels this task.
         try Task.checkCancellation()
 
-        // Install the replacement first. If saving fails, the previous session stays intact.
-        let old = credential
+        let replaced = credential
+        try install(newCredential)
+        await revokeGrant(of: replaced, ifOtherAccountThan: newCredential)
+    }
+
+    private func install(_ newCredential: StoredCredential) throws {
         try store.saveCredential(newCredential)
         refreshTask?.cancel()
         refreshTask = nil
         refreshGeneration += 1
         apply(newCredential)
-
-        // Then clean up the previous account's grant. Revoking at Google revokes the whole
-        // grant for an account, so only do it when the old token is known to belong to a
-        // different account; otherwise it would also invalidate the tokens just installed.
-        if let old, old.refreshToken != refreshToken, Self.differentAccounts(old.email, newCredential.email) {
-            await revoke(old.refreshToken)
-        }
     }
 
-    /// Handles a token response that lacks required scopes. Its refresh token is revoked
-    /// only when that cannot hurt the active session: when there is none, or when the
-    /// new grant is known to be for a different account.
+    private func revokeGrant(of replaced: StoredCredential?, ifOtherAccountThan current: StoredCredential) async {
+        guard let replaced, replaced.refreshToken != current.refreshToken,
+              Self.differentAccounts(replaced.email, current.email) else { return }
+        // Google's revoke endpoint revokes the account's whole grant for this client, not just this token.
+        await revoke(replaced.refreshToken)
+    }
+
     private func discardIncompleteGrant(_ tokens: TokenResponse, refreshToken: String) async {
         guard let active = credential else {
             await revoke(refreshToken)
@@ -200,9 +168,6 @@ public final class GoogleAuth: AccessTokenProvider {
         return a.caseInsensitiveCompare(b) != .orderedSame
     }
 
-    /// Revokes the refresh token at Google (best effort; failures such as being offline
-    /// are ignored) and deletes the stored tokens. A ``signIn()`` started meanwhile waits
-    /// until the revocation request has finished.
     public func signOut() async throws {
         signInTask?.cancel()
         refreshTask?.cancel()
@@ -214,8 +179,6 @@ public final class GoogleAuth: AccessTokenProvider {
         if let old { await revoke(old.refreshToken) }
     }
 
-    /// Sends a revocation request after any earlier one, and waits for it. It runs in its
-    /// own task, so cancelling the caller does not abandon it halfway.
     private func revoke(_ token: String) async {
         let previous = pendingRevocation
         let endpoint = self.endpoint
@@ -239,9 +202,6 @@ public final class GoogleAuth: AccessTokenProvider {
         }
     }
 
-    // MARK: Tokens
-
-    /// A valid access token for the current session.
     public func accessToken(forceRefresh: Bool = false) async throws -> String {
         try await accessToken(forceRefresh: forceRefresh, session: nil).value
     }
@@ -263,14 +223,11 @@ public final class GoogleAuth: AccessTokenProvider {
         credential?.sessionID == sessionID
     }
 
-    /// Refreshes the access token, sharing one in-flight task between callers. The task
-    /// also commits the new credential, so every caller sees it once the task finishes.
     private func refreshedCredential() async throws -> StoredCredential {
         if let refreshTask { return try await refreshTask.value }
         guard let current = credential else { throw GoogleCalendarError.notSignedIn }
         refreshGeneration += 1
         let generation = refreshGeneration
-        // Inherits the main actor, and starts only after `refreshTask` is assigned below.
         let task = Task<StoredCredential, any Error> {
             defer { if refreshGeneration == generation { refreshTask = nil } }
             return try await performRefresh(from: current)
@@ -290,7 +247,6 @@ public final class GoogleAuth: AccessTokenProvider {
             if updated.email == nil {
                 updated.email = try? await fetchAccountEmail(accessToken: updated.accessToken)
             }
-            // Drop the result if the user signed out or switched accounts meanwhile.
             guard let active = credential else { throw GoogleCalendarError.notSignedIn }
             guard active.sessionID == current.sessionID else { throw GoogleCalendarError.sessionChanged }
             commitRefresh(updated)
@@ -309,7 +265,6 @@ public final class GoogleAuth: AccessTokenProvider {
         do {
             try store.saveCredential(updated)
         } catch {
-            // The new access token is still usable in memory.
             Self.logger.error("Could not persist refreshed token: \(String(describing: error), privacy: .public)")
         }
         apply(updated)
@@ -321,8 +276,6 @@ public final class GoogleAuth: AccessTokenProvider {
         if accountEmail != credential?.email { accountEmail = credential?.email }
     }
 
-    /// The primary calendar's ID is the account's email address; this avoids requesting
-    /// the extra `email` scope.
     private func fetchAccountEmail(accessToken: String) async throws -> String {
         var request = URLRequest(url: GoogleEndpoints.calendarAPI.appending(path: "users/me/calendarList/primary"))
         request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")

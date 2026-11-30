@@ -4,10 +4,7 @@ import Synchronization
 import Testing
 @testable import GoogleCalendarKit
 
-/// An in-memory stand-in for the two macOS keychains.
 private final class FakeKeychain: Sendable {
-    /// Simulates a process without the data protection keychain entitlement: writes there
-    /// fail with errSecMissingEntitlement, while lookups only report "not found".
     let hasDataProtectionEntitlement: Bool
     private let items = Mutex<[String: Data]>([:])
 
@@ -72,7 +69,6 @@ struct KeychainCredentialStoreTests {
     func dataProtection() throws {
         let keychain = FakeKeychain(hasDataProtectionEntitlement: true)
         let store = KeychainCredentialStore(service: "svc", api: keychain.api)
-        // A copy written earlier to the file keychain by a build without the entitlement.
         _ = keychain.api.add([
             kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "svc",
             kSecAttrAccount as String: "k", kSecValueData as String: Data("old".utf8),

@@ -2,10 +2,8 @@ import Foundation
 import Testing
 @testable import GoogleCalendarKit
 
-/// Exercises the real loopback listener on 127.0.0.1 (no external network).
 @Suite("Loopback redirect")
 struct LoopbackTests {
-    /// Plays the browser: follows the authorization URL's redirect_uri back to the listener.
     private static func browser(appending query: String, probeOtherPathFirst: Bool = false) -> LoopbackAuthorizationUserAgent.Opener {
         { authURL in
             guard let redirect = queryItems(authURL)["redirect_uri"] else { return false }

@@ -3,7 +3,6 @@ import Synchronization
 import Testing
 @testable import GoogleCalendarKit
 
-/// A transport that answers from a handler and records every request.
 final class StubTransport: HTTPTransport {
     typealias Handler = @Sendable (URLRequest) async throws -> (Int, [String: String], Data)
 
@@ -28,7 +27,6 @@ final class StubTransport: HTTPTransport {
     }
 }
 
-/// Simulates the browser: reads `state` from the authorization URL and redirects back.
 final class StubUserAgent: AuthorizationUserAgent {
     let redirectURI = URL(string: "http://127.0.0.1:49152/oauth2redirect")!
     let code: String?
@@ -70,7 +68,10 @@ func formBody(_ request: URLRequest) -> [String: String] {
 
 func json(_ string: String) -> Data { Data(string.utf8) }
 
-/// A clock tests can move.
+func utc(_ iso8601: String) -> Date {
+    try! Date(iso8601, strategy: .iso8601)
+}
+
 final class TestClock: Sendable {
     private let current: Mutex<Date>
     init(_ date: Date = Date(timeIntervalSince1970: 1_800_000_000)) { current = Mutex(date) }
@@ -80,12 +81,10 @@ final class TestClock: Sendable {
 
 let testConfiguration = GoogleAuthConfiguration(clientID: "test-client.apps.googleusercontent.com", clientSecret: "test-secret")
 
-/// Token provider for client tests. Tokens are `token-<n>` in session `s<k>`.
 final class StubTokens: AccessTokenProvider {
     private let state = Mutex<(token: Int, forced: Int, session: Int)>((1, 0, 1))
     var forcedRefreshes: Int { state.withLock { $0.forced } }
 
-    /// Simulates the user signing in to another account.
     func switchSession() { state.withLock { $0.session += 1 } }
 
     func accessToken(forceRefresh: Bool, session: String?) async throws -> AccessToken {
@@ -102,11 +101,9 @@ final class StubTokens: AccessTokenProvider {
     }
 }
 
-/// Thread-safe list of values recorded from `@Sendable` closures.
 final class Recorder<Value: Sendable>: Sendable {
     private let storage = Mutex<[Value]>([])
     func append(_ value: Value) { storage.withLock { $0.append(value) } }
     var values: [Value] { storage.withLock { $0 } }
-    /// Appends and returns the new count.
     func record(_ value: Value) -> Int { storage.withLock { $0.append(value); return $0.count } }
 }

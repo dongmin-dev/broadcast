@@ -4,12 +4,6 @@ import Network
 import os
 import Synchronization
 
-/// Presents the Google consent page and captures the redirect.
-///
-/// Implementations start a redirect receiver, call `makeAuthorizationURL` with its
-/// redirect URI, show the resulting URL to the user and return the URL Google
-/// redirected back to with `expectedState`. Redirects carrying another `state` (e.g. a
-/// stale callback revisited in the browser) should be ignored. Tests substitute a stub.
 public protocol AuthorizationUserAgent: Sendable {
     func authorize(
         configuration: GoogleAuthConfiguration,
@@ -18,11 +12,8 @@ public protocol AuthorizationUserAgent: Sendable {
     ) async throws -> URL
 }
 
-/// Opens the consent page in the user's default browser and receives the redirect on a
-/// loopback HTTP listener (`http://127.0.0.1:<port>/…`), as Google recommends for macOS
-/// desktop apps. Requires the `com.apple.security.network.server` sandbox entitlement.
+// The App Sandbox allows this listener only with the com.apple.security.network.server entitlement.
 public struct LoopbackAuthorizationUserAgent: AuthorizationUserAgent {
-    /// Opens a URL in a browser; returns `false` if it could not.
     public typealias Opener = @Sendable (URL) async -> Bool
 
     public static let defaultOpener: Opener = { url in
@@ -32,9 +23,6 @@ public struct LoopbackAuthorizationUserAgent: AuthorizationUserAgent {
     let timeout: Duration
     let open: Opener
 
-    /// - Parameters:
-    ///   - timeout: How long to wait for the user to finish in the browser.
-    ///   - open: Opens the consent page. Defaults to `NSWorkspace.shared.open`.
     public init(timeout: Duration = .seconds(300), open: @escaping Opener = LoopbackAuthorizationUserAgent.defaultOpener) {
         self.timeout = timeout
         self.open = open
@@ -68,7 +56,6 @@ public struct LoopbackAuthorizationUserAgent: AuthorizationUserAgent {
     }
 }
 
-/// A tiny one-shot HTTP server bound to a loopback address.
 final class LoopbackRedirectServer: Sendable {
     private struct State {
         var portContinuation: CheckedContinuation<UInt16, any Error>?
@@ -104,15 +91,12 @@ final class LoopbackRedirectServer: Sendable {
         }
     }
 
-    /// Starts listening and returns the bound port.
     func start() async throws -> UInt16 {
         listener.newConnectionHandler = { [weak self] connection in
             self?.handle(connection)
         }
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                // Register under the same lock stop() uses, so a stop that already happened
-                // (cancellation won the race) resolves the wait instead of hanging.
                 let alreadyStopped = state.withLock { state in
                     if state.stopped { return true }
                     state.portContinuation = continuation
@@ -132,7 +116,6 @@ final class LoopbackRedirectServer: Sendable {
         }
     }
 
-    /// Waits for the first request to the redirect path and returns its full URL.
     func waitForRedirect() async throws -> URL {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
@@ -215,8 +198,6 @@ final class LoopbackRedirectServer: Sendable {
             return
         }
         let query = FormEncoding.decode(URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedQuery ?? "")
-        // Not this attempt's callback (e.g. an old one reloaded in the browser): answer it,
-        // but keep waiting for the real one.
         guard query["state"] == expectedState else {
             send(status: "400 Bad Request", body: Self.stalePage, on: connection)
             return
@@ -247,8 +228,6 @@ final class LoopbackRedirectServer: Sendable {
         """
 
     static func page(succeeded: Bool) -> String {
-        // The app still has to exchange the code and check the granted permissions, so this
-        // page must not claim the sign-in succeeded.
         let message = succeeded
             ? "Google has sent the response to the app. Return to the app to see whether sign-in finished. You can close this tab."
             : "Sign-in was not completed. You can close this tab and try again from the app."

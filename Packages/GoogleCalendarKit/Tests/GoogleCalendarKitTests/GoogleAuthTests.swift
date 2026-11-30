@@ -10,7 +10,6 @@ private let tokenJSON = json("""
  "token_type":"Bearer"}
 """)
 
-/// Answers the token endpoint, the primary-calendar lookup and the revocation endpoint.
 private func googleStub(
     token: @escaping @Sendable (_ form: [String: String]) -> (Int, Data) = { _ in (200, tokenJSON) },
     revokeStatus: Int = 200
@@ -63,7 +62,6 @@ struct GoogleAuthTests {
         #expect(form["client_id"] == "test-client.apps.googleusercontent.com")
         #expect(form["client_secret"] == "test-secret")
         #expect(form["redirect_uri"] == "http://127.0.0.1:49152/oauth2redirect")
-        // The verifier sent to the token endpoint matches the challenge sent to the browser.
         let authURL = try #require(agent.capturedURL.withLock { $0 })
         let verifier = try #require(form["code_verifier"])
         #expect(PKCE(verifier: verifier).challenge == queryItems(authURL)["code_challenge"])
@@ -316,7 +314,6 @@ struct GoogleAuthTests {
         while transport.requests(to: "oauth2.googleapis.com", path: "/revoke").isEmpty {
             try await Task.sleep(for: .milliseconds(5))
         }
-        // The replacement was installed before the old grant's revocation started.
         #expect(try store.loadCredential()?.refreshToken == "1//refresh-1")
         try await auth.signOut()
         _ = try? await signIn.value
@@ -353,8 +350,6 @@ struct GoogleAuthTests {
         #expect(auth.accountEmail == "me@example.com")
         #expect(try store.loadCredential()?.accessToken == "ya29.new")
     }
-
-    // MARK: Session transitions
 
     @Test("Incomplete consent for the signed-in account keeps its grant and session")
     func incompleteConsentSameAccount() async throws {
@@ -495,13 +490,11 @@ struct GoogleAuthTests {
         }
         let second = try await auth.accessToken(forceRefresh: false, session: nil)
         #expect(second.sessionID != first.sessionID)
-        // Refreshing keeps the session.
         let refreshed = try await auth.accessToken(forceRefresh: true, session: second.sessionID)
         #expect(refreshed.sessionID == second.sessionID)
     }
 }
 
-/// A store whose writes can be made to fail.
 private final class FlakyStore: CredentialStore {
     private let inner = InMemoryCredentialStore()
     private let failing = Mutex(false)

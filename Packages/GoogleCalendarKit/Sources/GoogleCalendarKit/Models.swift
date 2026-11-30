@@ -1,16 +1,11 @@
 import Foundation
 
-/// A calendar from the user's calendar list.
 public struct GoogleCalendar: Sendable, Hashable, Identifiable {
     public var id: String
-    /// The user's override name if set, otherwise the calendar's title.
     public var name: String
-    /// Background colour as a hex string such as `#9fe1e7`.
     public var colorHex: String?
     public var isPrimary: Bool
-    /// Whether the calendar's events are shown in the Google Calendar UI.
     public var isSelected: Bool
-    /// Whether the user hid the calendar from the calendar list in Google Calendar.
     public var isHidden: Bool
 
     public init(id: String, name: String, colorHex: String?, isPrimary: Bool, isSelected: Bool, isHidden: Bool = false) {
@@ -23,36 +18,24 @@ public struct GoogleCalendar: Sendable, Hashable, Identifiable {
     }
 }
 
-/// The signed-in user's response to an event invitation.
 public enum ResponseStatus: String, Sendable, Hashable, Codable {
     case accepted, declined, tentative, needsAction
-    /// The user is not an attendee (e.g. their own event without guests).
     case none
 }
 
-/// One event (or one occurrence of a recurring event).
 public struct GoogleCalendarEvent: Sendable, Hashable, Identifiable {
-    /// Unique across calendars and stable across fetches: the calendar ID and the Google
-    /// event ID combined (see ``makeID(calendarID:eventID:)``). Each occurrence of a
-    /// recurring event has its own ID, which stays the same when that occurrence is moved,
-    /// so it is safe to key per-occurrence state (e.g. snoozes) by it.
     public var id: String
-    /// Google's event ID. Unique only within ``calendarID``. For an occurrence of a
-    /// recurring event this is the instance ID (`<recurringEventID>_<original start>`).
+    // Google instance IDs are <recurringEventId>_<original start> and survive moving an occurrence.
     public var eventID: String
     public var calendarID: String
-    /// For an occurrence of a recurring event, the ID of the recurring event.
     public var recurringEventID: String?
-    /// iCalendar UID; the same event seen through two calendars shares it.
     public var iCalUID: String?
     public var title: String
     public var start: Date
-    /// Exclusive end. For all-day events this is midnight after the last day.
     public var end: Date
     public var isAllDay: Bool
     public var isCancelled: Bool
     public var selfResponseStatus: ResponseStatus
-    /// Google Meet `hangoutLink`, or the `video` entry point of `conferenceData`.
     public var conferenceURL: URL?
     public var location: String?
     public var description: String?
@@ -81,14 +64,10 @@ public struct GoogleCalendarEvent: Sendable, Hashable, Identifiable {
         self.htmlLink = htmlLink
     }
 
-    /// `<calendarID>/<eventID>`, each percent-encoded so that `/` cannot appear inside
-    /// either part and the combination is unambiguous.
     public static func makeID(calendarID: String, eventID: String) -> String {
         FormEncoding.escape(calendarID) + "/" + FormEncoding.escape(eventID)
     }
 }
-
-// MARK: - Wire format (Calendar API v3)
 
 struct CalendarListPage: Decodable {
     struct Entry: Decodable {
@@ -167,8 +146,6 @@ struct EventResource: Decodable {
 }
 
 enum EventMapping {
-    /// Converts an API event. Returns `nil` for events without a usable start (e.g.
-    /// deleted events, which only carry an id and status).
     static func event(
         from resource: EventResource,
         calendarID: String,
@@ -224,7 +201,6 @@ enum RFC3339 {
         return try? withFraction.parse(string)
     }
 
-    /// `yyyy-MM-dd` at local midnight in `timeZone`.
     static func allDayDate(from string: String, timeZone: TimeZone) -> Date? {
         let parts = string.split(separator: "-").compactMap { Int($0) }
         guard parts.count == 3 else { return nil }

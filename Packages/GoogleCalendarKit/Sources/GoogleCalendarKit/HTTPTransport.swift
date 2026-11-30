@@ -1,11 +1,9 @@
 import Foundation
 
-/// Sends HTTP requests. Swap in a stub to test without the network.
 public protocol HTTPTransport: Sendable {
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse)
 }
 
-/// The production transport, backed by `URLSession`.
 public struct URLSessionTransport: HTTPTransport {
     private let session: URLSession
 
@@ -23,7 +21,6 @@ public struct URLSessionTransport: HTTPTransport {
 }
 
 extension HTTPTransport {
-    /// Sends a request, mapping transport failures to ``GoogleCalendarError``.
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         do {
             return try await data(for: request)
@@ -33,8 +30,7 @@ extension HTTPTransport {
     }
 }
 
-/// `application/x-www-form-urlencoded` and query encoding with a strict allowed set,
-/// so that `+`, `&`, `=`, `/`, `#` and `@` in values are always escaped.
+// URLComponents leaves "+" unescaped in queries, and Google decodes it as a space.
 enum FormEncoding {
     static let unreserved: CharacterSet = {
         var set = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")

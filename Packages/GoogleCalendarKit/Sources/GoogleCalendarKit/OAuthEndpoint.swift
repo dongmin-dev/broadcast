@@ -1,6 +1,5 @@
 import Foundation
 
-/// One authorization attempt: PKCE pair, CSRF state and redirect URI.
 struct AuthorizationRequest: Sendable {
     let configuration: GoogleAuthConfiguration
     let redirectURI: URL
@@ -14,7 +13,6 @@ struct AuthorizationRequest: Sendable {
         self.state = state
     }
 
-    /// The URL to open in the user's browser.
     var url: URL {
         var items: [(String, String)] = [
             ("client_id", configuration.clientID),
@@ -24,7 +22,7 @@ struct AuthorizationRequest: Sendable {
             ("code_challenge", pkce.challenge),
             ("code_challenge_method", pkce.method),
             ("state", state),
-            // Ask for a refresh token, and re-show consent so one is issued even on re-sign-in.
+            // Google returns a refresh token on a repeat sign-in only when consent is shown again.
             ("access_type", "offline"),
             ("prompt", "consent"),
         ]
@@ -34,7 +32,6 @@ struct AuthorizationRequest: Sendable {
         return components.url!
     }
 
-    /// Validates the redirect URL and returns the authorization code.
     func authorizationCode(from redirect: URL) throws -> String {
         let query = FormEncoding.decode(URLComponents(url: redirect, resolvingAgainstBaseURL: false)?.percentEncodedQuery ?? "")
         guard query["state"] == state else { throw GoogleCalendarError.stateMismatch }
@@ -46,7 +43,6 @@ struct AuthorizationRequest: Sendable {
     }
 }
 
-/// Response of Google's token endpoint.
 struct TokenResponse: Decodable, Sendable {
     let accessToken: String
     let expiresIn: TimeInterval
@@ -77,7 +73,6 @@ private struct OAuthErrorResponse: Decodable {
     }
 }
 
-/// Talks to Google's token and revocation endpoints.
 struct OAuthEndpoint: Sendable {
     let configuration: GoogleAuthConfiguration
     let transport: any HTTPTransport
@@ -104,11 +99,10 @@ struct OAuthEndpoint: Sendable {
         ])
     }
 
-    /// Revokes a token. Revoking the refresh token also invalidates its access tokens.
     func revoke(token: String) async throws {
         let request = FormEncoding.formRequest(url: GoogleEndpoints.revocation, [("token", token)])
         let (data, response) = try await transport.send(request)
-        // 400 invalid_token means it is already revoked or expired, which is fine.
+        // Google answers 400 invalid_token for a token that is already revoked or expired.
         guard (200..<300).contains(response.statusCode) || response.statusCode == 400 else {
             throw GoogleCalendarError.http(status: response.statusCode, message: String(data: data, encoding: .utf8))
         }
@@ -136,8 +130,6 @@ struct OAuthEndpoint: Sendable {
 }
 
 extension HTTPURLResponse {
-    /// `Retry-After` as a delay in seconds from `now`, or `nil` when missing or invalid.
-    /// Accepts delay-seconds and HTTP-dates (RFC 9110); a date in the past means 0.
     func retryAfter(now: Date) -> TimeInterval? {
         guard let raw = value(forHTTPHeaderField: "Retry-After") else { return nil }
         return RetryAfter.parse(raw, now: now)
@@ -154,7 +146,6 @@ enum RetryAfter {
         return max(0, date.timeIntervalSince(now))
     }
 
-    /// IMF-fixdate, plus the obsolete RFC 850 and asctime forms.
     static func httpDate(_ value: String) -> Date? {
         let formats = ["EEE, dd MMM yyyy HH:mm:ss zzz", "EEEE, dd-MMM-yy HH:mm:ss zzz", "EEE MMM d HH:mm:ss yyyy"]
         let formatter = DateFormatter()
