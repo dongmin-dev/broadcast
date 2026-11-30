@@ -13,12 +13,22 @@ struct StatusItemTests {
         #expect(StatusItemDisplay.liveText(title: "Standup") == "Standup is live!")
     }
 
-    @Test func fastBlinksFasterThanSlow() throws {
+    @Test func fastBlinksClearlyFasterButUnderThreeFlashesPerSecond() throws {
         #expect(StatusItemDisplay.Flash.none.halfPeriod == nil)
         let slow = try #require(StatusItemDisplay.Flash.slow.halfPeriod)
         let fast = try #require(StatusItemDisplay.Flash.fast.halfPeriod)
         #expect(slow == .milliseconds(500))
-        #expect(fast < slow / 2)
+        #expect(fast * 2 <= slow)
+        #expect(fast * 2 > .milliseconds(333))  // < 3 full flashes per second
+    }
+
+    @Test func blinkPlanRespectsReducedFlashing() {
+        #expect(BlinkPlan.plan(for: .none, prefersSteady: false) == .off)
+        #expect(BlinkPlan.plan(for: .none, prefersSteady: true) == .off)
+        #expect(BlinkPlan.plan(for: .slow, prefersSteady: false) == .blink(halfPeriod: .milliseconds(500)))
+        #expect(BlinkPlan.plan(for: .fast, prefersSteady: false) == .blink(halfPeriod: .milliseconds(200)))
+        #expect(BlinkPlan.plan(for: .slow, prefersSteady: true) == .steadyRed)
+        #expect(BlinkPlan.plan(for: .fast, prefersSteady: true) == .steadyRed)
     }
 
     @Test func symbolOnlyIsNarrowerThanSymbolWithText() {
@@ -30,58 +40,126 @@ struct StatusItemTests {
 
     @Test func countdownWidthDoesNotJitter() {
         let widths = (0...59).map {
-            StatusItemRenderer.size(for: StatusItemDisplay.countdownText(title: "Standup", remaining: TimeInterval($0)), height: 24).width
+            StatusItemRenderer.size(
+                for: StatusItemDisplay.countdownText(title: "Standup", remaining: TimeInterval($0)), height: 24).width
         }
         #expect(Set(widths).count == 1)
     }
 
-    @Test func templateOnlyWhenNotFlashing() {
+    @Test func redPhaseIsColourAndOffPhaseIsTheNormalTemplateLook() {
         let normal = StatusItemRenderer.image(for: StatusItemDisplay(text: "Standup in 0:16"), height: 24)
-        let flashing = StatusItemRenderer.image(for: StatusItemDisplay(text: "Standup in 0:08", flash: .slow), height: 24)
-        let hidden = StatusItemRenderer.image(
-            for: StatusItemDisplay(text: "Standup in 0:08", flash: .slow), contentVisible: false, height: 24)
+        let flashing = StatusItemDisplay(text: "Standup in 0:08", flash: .slow)
+        let redOn = StatusItemRenderer.image(for: flashing, redOn: true, height: 24)
+        let redOff = StatusItemRenderer.image(for: flashing, redOn: false, height: 24)
         #expect(normal.isTemplate)
-        #expect(!flashing.isTemplate)
-        #expect(flashing.size == hidden.size)
-        #expect(StatusItemRenderer.symbolImage(color: .white) != nil)
+        #expect(!redOn.isTemplate)
+        #expect(redOff.isTemplate)
+        #expect(redOn.size == redOff.size)
+    }
+
+    /// Text and symbol are drawn in both blink phases: the off phase has the
+    /// same ink as the normal look, the on phase has white ink on red.
+    @Test func contentStaysVisibleInBothPhases() throws {
+        let flashing = StatusItemDisplay(text: "Standup in 0:08", flash: .fast)
+        let off = try bitmap(StatusItemRenderer.image(for: flashing, redOn: false, height: 22))
+        let normal = try bitmap(StatusItemRenderer.image(for: StatusItemDisplay(text: "Standup in 0:08"), height: 22))
+        #expect(inkPixels(off) > 50)
+        #expect(inkPixels(off) == inkPixels(normal))
+
+        let on = try bitmap(StatusItemRenderer.image(for: flashing, redOn: true, height: 22))
+        #expect(whitePixels(on) > 50)
+        let centre = try #require(on.colorAt(x: 1, y: on.pixelsHigh / 2)?.usingColorSpace(.sRGB))
+        #expect(centre.redComponent > 0.8 && centre.greenComponent < 0.4)
+    }
+
+    @Test func slashedIndicatorChangesTheSymbolNotTheSize() throws {
+        let normal = StatusItemRenderer.image(for: .idle, height: 22)
+        let off = StatusItemRenderer.image(for: StatusItemDisplay(indicator: .alarmsOff), height: 22)
+        #expect(normal.size == off.size)
+        #expect(off.isTemplate)
+        #expect(try bitmap(normal).tiffRepresentation != (try bitmap(off).tiffRepresentation))
+    }
+
+    @Test func accessibilityLabels() {
+        #expect(StatusItemDisplay.idle.accessibilityLabel == "Broadcast")
+        #expect(StatusItemDisplay(text: "Standup in 0:16").accessibilityLabel == "Broadcast, Standup in 0:16")
+        #expect(StatusItemDisplay(indicator: .alarmsOff).accessibilityLabel == "Broadcast, Alarms off")
+        #expect(StatusItemDisplay(indicator: .mutedToday).accessibilityLabel == "Broadcast, Alarms muted for today")
     }
 
     #if DEBUG
     @Test func demoAlarmPhases() {
         #expect(DemoAlarm.display(remaining: 20) == StatusItemDisplay(text: "Standup in 0:20", flash: .none))
-        #expect(DemoAlarm.display(remaining: 9) == StatusItemDisplay(text: "Standup in 0:09", flash: .none))
+        #expect(DemoAlarm.display(remaining: 8.4) == StatusItemDisplay(text: "Standup in 0:09", flash: .none))
         #expect(DemoAlarm.display(remaining: 8) == StatusItemDisplay(text: "Standup in 0:08", flash: .slow))
         #expect(DemoAlarm.display(remaining: 4) == StatusItemDisplay(text: "Standup in 0:04", flash: .slow))
         #expect(DemoAlarm.display(remaining: 3) == StatusItemDisplay(text: "Standup in 0:03", flash: .fast))
-        #expect(DemoAlarm.display(remaining: 0) == StatusItemDisplay(text: "Standup is live!", flash: .fast))
-        #expect(DemoAlarm.display(remaining: -2).text == "Standup is live!")
+        #expect(DemoAlarm.display(remaining: 0.01) == StatusItemDisplay(text: "Standup in 0:01", flash: .fast))
+        // Live: normal look, no red.
+        #expect(DemoAlarm.display(remaining: 0) == StatusItemDisplay(text: "Standup is live!", flash: .none))
+        #expect(DemoAlarm.display(remaining: -2) == StatusItemDisplay(text: "Standup is live!", flash: .none))
+    }
+
+    @Test func demoTicksLandOnSecondBoundaries() {
+        #expect(abs(DemoAlarm.nextTick(remaining: 7.05) - 0.052) < 0.0001)
+        #expect(DemoAlarm.nextTick(remaining: 7.5) == DemoAlarm.maxTick)
+        #expect(DemoAlarm.nextTick(remaining: 7.0) == DemoAlarm.maxTick)
+    }
+
+    @Test func demoIsScheduledFromTheAudioClock() {
+        let audio = FakeAlarmAudio()
+        var shown: [StatusItemDisplay] = []
+        let demo = DemoAlarm(audio: audio) { shown.append($0) }
+        demo.start()
+        #expect(audio.plays == [audio.finalBeatOffset - 20])
+
+        // Bluetooth-style lag: the audible position is behind wall-clock time.
+        audio.currentTime = audio.finalBeatOffset - 5.5
+        #expect(abs(demo.remaining() - 5.5) < 0.0001)
+        audio.currentTime = audio.finalBeatOffset
+        #expect(demo.remaining() == 0)
+        #expect(DemoAlarm.display(remaining: demo.remaining()).text == "Standup is live!")
+
+        // After the tune ends the countdown continues on the wall clock.
+        audio.isPlaying = false
+        #expect(demo.remaining() <= 0)
+        #expect(demo.remaining() > -0.5)
+
+        demo.stop()
+        #expect(audio.stops == 1)
+        #expect(shown.last == .idle)
     }
     #endif
+}
 
-    @Test func menuStopSoundEnabledOnlyWhilePlaying() throws {
-        var playing = false
-        var actions = StatusMenuController.Actions()
-        actions.isPlaying = { playing }
-        let defaults = try #require(UserDefaults(suiteName: "BroadcastTests.menu"))
-        defaults.removePersistentDomain(forName: "BroadcastTests.menu")
-        let controller = StatusMenuController(actions: actions, defaults: defaults)
-        let titles = controller.menu.items.map(\.title)
-        #expect(titles.contains("Stop Sound"))
-        #expect(titles.contains("Pause Alarms"))
-        #expect(titles.contains("Settings…"))
-        #expect(titles.contains("Quit Broadcast"))
-        #expect(titles.first == "No upcoming meetings")
+@MainActor
+private func bitmap(_ image: NSImage) throws -> NSBitmapImageRep {
+    let rep = try #require(NSBitmapImageRep(
+        bitmapDataPlanes: nil, pixelsWide: Int(image.size.width), pixelsHigh: Int(image.size.height),
+        bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+        colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+    image.draw(in: NSRect(origin: .zero, size: image.size))
+    NSGraphicsContext.restoreGraphicsState()
+    return rep
+}
 
-        let stop = try #require(controller.menu.items.first { $0.title == "Stop Sound" })
-        #expect(!stop.isEnabled)
-        playing = true
-        controller.refresh()
-        #expect(stop.isEnabled)
+@MainActor
+private func inkPixels(_ rep: NSBitmapImageRep) -> Int {
+    var count = 0
+    for x in 0..<rep.pixelsWide { for y in 0..<rep.pixelsHigh where (rep.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.5 {
+        count += 1
+    } }
+    return count
+}
 
-        let pause = try #require(controller.menu.items.first { $0.title == "Pause Alarms" })
-        #expect(pause.state == .off)
-        controller.alarmsPaused = true
-        controller.refresh()
-        #expect(pause.state == .on)
-    }
+@MainActor
+private func whitePixels(_ rep: NSBitmapImageRep) -> Int {
+    var count = 0
+    for x in 0..<rep.pixelsWide { for y in 0..<rep.pixelsHigh {
+        if let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+           c.redComponent > 0.9, c.greenComponent > 0.9, c.blueComponent > 0.9 { count += 1 }
+    } }
+    return count
 }

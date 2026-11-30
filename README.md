@@ -15,11 +15,13 @@ Broadcast.xcodeproj        Xcode project (file-system-synchronized groups: add f
                            under Broadcast/ or BroadcastTests/ without touching the project)
 Broadcast/                 App target sources and resources
   App/                     Entry point, AppDelegate, main menu
-  StatusBar/               Status item display model, renderer, controller, menu
-  Windows/                 WindowCoordinator, Onboarding and Settings windows
-  Audio/                   AudioPlayer (bundled sound.mp3)
+  StatusBar/               Status item display model, renderer (red flash), controller
+  Menu/                    Status menu model, state store (snooze/mute/master switch), menu
+  Windows/                 WindowCoordinator, Onboarding, Settings and About windows
+  Audio/                   AudioPlayer (AVAudioEngine) and FinalBeatDetector
   Debug/                   Debug-only demo alarm
-  Resources/sound.mp3      Theme tune; its length is the alarm lead time
+  Resources/sound.mp3      Theme tune; its final beat (measured from the file at
+                           launch, about 1:30.09) lands on the meeting start
   AppIcon.icon             App icon (Icon Composer)
 BroadcastTests/            Unit tests (Swift Testing, hosted in the app)
 Config/                    Base.xcconfig, Info.plist additions, secrets template
@@ -49,9 +51,13 @@ xcodebuild -project Broadcast.xcodeproj -scheme Broadcast \
 ```
 
 The app has no Dock icon and no window at launch; look for the broadcast symbol
-in the menu bar. In Debug builds the menu has **Run Demo Alarm**, which runs a
-fake 20-second countdown (slow red flash at 8 s, fast at 3 s, then "is live!")
-with the music, so the look can be checked without a calendar.
+in the menu bar (slashed when alarms are off or muted for today). The menu
+currently shows stub meetings.
+
+In Debug builds the menu has **Run Demo Alarm**: a 20-second countdown driven by
+the audio clock. The red background flashes slowly from 0:08 and faster from
+0:03 (steady red with Reduce Motion or Dim Flashing Lights), "Standup is live!"
+appears on the tune's final beat, and the tune plays on to its natural end.
 
 ## Test
 

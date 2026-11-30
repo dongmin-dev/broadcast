@@ -5,11 +5,13 @@ import SwiftUI
 enum AppWindow: String, CaseIterable, Sendable {
     case onboarding
     case settings
+    case about
 
     var title: String {
         switch self {
         case .onboarding: "Welcome to Broadcast"
         case .settings: "Broadcast Settings"
+        case .about: "About Broadcast"
         }
     }
 }
@@ -32,17 +34,21 @@ final class SystemApplicationActivator: ApplicationActivating {
     }
 }
 
-/// Opens and tracks the Onboarding and Settings windows.
+/// Opens and tracks the Onboarding, Settings and About windows.
 ///
 /// With no window open the app is an accessory (menu bar only, no Dock icon).
 /// While any window is open it is a regular app (Dock icon, app menu) and is
 /// brought to the front; when the last window closes it goes back to accessory.
+///
+/// Placement: a window reopens where it was last closed (frame autosave);
+/// the first time, it is centred after its SwiftUI content has been laid out.
 @MainActor
 final class WindowCoordinator: NSObject, NSWindowDelegate {
     typealias WindowFactory = @MainActor (AppWindow) -> NSWindow
 
     private let application: ApplicationActivating
     private let makeWindow: WindowFactory
+    private let autosavePrefix: String
     private var windows: [AppWindow: NSWindow] = [:]
 
     /// The policy most recently applied to the application.
@@ -59,11 +65,17 @@ final class WindowCoordinator: NSObject, NSWindowDelegate {
 
     init(
         application: ApplicationActivating = SystemApplicationActivator(),
+        autosavePrefix: String = "broadcast",
         makeWindow: @escaping WindowFactory = WindowCoordinator.makeDefaultWindow
     ) {
         self.application = application
+        self.autosavePrefix = autosavePrefix
         self.makeWindow = makeWindow
         super.init()
+    }
+
+    func autosaveName(for kind: AppWindow) -> NSWindow.FrameAutosaveName {
+        "\(autosavePrefix).\(kind.rawValue)"
     }
 
     /// Shows the window (creating it if needed), shows the Dock icon and
@@ -77,7 +89,7 @@ final class WindowCoordinator: NSObject, NSWindowDelegate {
             window.isReleasedWhenClosed = false
             window.delegate = self
             windows[kind] = window
-            window.center()
+            place(window, kind: kind)
         }
         updateActivationPolicy()
         application.activate()
@@ -91,12 +103,36 @@ final class WindowCoordinator: NSObject, NSWindowDelegate {
 
     func window(for kind: AppWindow) -> NSWindow? { windows[kind] }
 
+    /// Sizes the window to its laid-out content, then restores the saved
+    /// position or, if there is none, centres it.
+    private func place(_ window: NSWindow, kind: AppWindow) {
+        let name = autosaveName(for: kind)
+        if let content = window.contentViewController?.view {
+            content.layoutSubtreeIfNeeded()
+            let fitting = content.fittingSize
+            if fitting.width > 1, fitting.height > 1 { window.setContentSize(fitting) }
+        }
+        let size = window.frame.size
+        if window.setFrameUsingName(name) {
+            // Keep the saved position, but the current content's size.
+            let top = window.frame.maxY
+            window.setFrame(NSRect(x: window.frame.minX, y: top - size.height, width: size.width, height: size.height),
+                            display: false)
+        } else {
+            window.center()
+        }
+        window.setFrameAutosaveName(name)
+    }
+
     // MARK: NSWindowDelegate
 
     func windowWillClose(_ notification: Notification) {
         guard let closing = notification.object as? NSWindow,
               let kind = windows.first(where: { $0.value === closing })?.key
         else { return }
+        closing.saveFrame(usingName: autosaveName(for: kind))
+        // Release the autosave name so the next window of this kind can use it.
+        closing.setFrameAutosaveName("")
         closing.delegate = nil
         windows[kind] = nil
         updateActivationPolicy()
@@ -112,15 +148,23 @@ final class WindowCoordinator: NSObject, NSWindowDelegate {
     // MARK: Default windows
 
     static func makeDefaultWindow(for kind: AppWindow) -> NSWindow {
-        let content: AnyView = switch kind {
-        case .onboarding: AnyView(OnboardingView())
+        let hosting = NSHostingController(rootView: AnyView(EmptyView()))
+        hosting.sizingOptions = [.preferredContentSize]
+        let window = NSWindow(contentViewController: hosting)
+        let close: @MainActor () -> Void = { [weak window] in window?.performClose(nil) }
+        hosting.rootView = switch kind {
+        case .onboarding: AnyView(OnboardingView(onFinish: close))
         case .settings: AnyView(SettingsView())
+        case .about: AnyView(AboutView())
         }
-        let window = NSWindow(contentViewController: NSHostingController(rootView: content))
         window.title = kind.title
-        window.styleMask = [.titled, .closable, .miniaturizable]
+        // Settings and About: no minimise/zoom (HIG: dim them for settings).
+        window.styleMask = [.titled, .closable]
+        if kind == .about {
+            window.titleVisibility = .hidden
+            window.titlebarAppearsTransparent = true
+        }
         window.identifier = NSUserInterfaceItemIdentifier("broadcast.\(kind.rawValue)")
-        window.setFrameAutosaveName("broadcast.\(kind.rawValue)")
         return window
     }
 }

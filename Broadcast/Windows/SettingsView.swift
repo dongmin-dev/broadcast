@@ -1,17 +1,20 @@
 import SwiftUI
 
-/// Placeholder; a later task fills in the settings.
+/// Placeholder settings pane built from standard grouped-form controls; a
+/// later task fills in real settings (calendar account, calendars, volume…).
 struct SettingsView: View {
     var body: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "gearshape")
-                .font(.system(size: 32))
-                .foregroundStyle(.secondary)
-            Text("Settings go here.")
-                .foregroundStyle(.secondary)
+        Form {
+            Section("Calendar") {
+                LabeledContent("Google Account", value: "Not Connected")
+            }
+            Section("Alarms") {
+                LabeledContent("Lead Time", value: "Set by the tune")
+            }
         }
-        .padding(40)
-        .frame(width: 460, height: 300)
+        .formStyle(.grouped)
+        .frame(width: 460)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 

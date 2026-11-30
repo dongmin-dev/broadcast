@@ -23,7 +23,7 @@ struct WindowCoordinatorTests {
 
     init() {
         let box = createdBox
-        coordinator = WindowCoordinator(application: app) { kind in
+        coordinator = WindowCoordinator(application: app, autosavePrefix: "BroadcastTests.\(UUID().uuidString)") { kind in
             box.kinds.append(kind)
             let window = NSWindow(
                 contentRect: NSRect(x: 0, y: 0, width: 200, height: 100),
@@ -110,11 +110,63 @@ struct WindowCoordinatorTests {
         #expect(app.policies.isEmpty)
     }
 
+    @Test func aboutWindowKeepsTheDockIconWhenSettingsCloses() {
+        coordinator.open(.settings)
+        coordinator.open(.about)
+        coordinator.close(.settings)
+        #expect(coordinator.activationPolicy == .regular)
+        #expect(app.policies == [.regular])
+        coordinator.close(.about)
+        #expect(app.policies == [.regular, .accessory])
+    }
+
     @Test func defaultWindowsHavePlaceholderContent() {
         for kind in AppWindow.allCases {
             let window = WindowCoordinator.makeDefaultWindow(for: kind)
             #expect(window.title == kind.title)
             #expect(window.contentViewController != nil)
         }
+    }
+}
+
+@MainActor
+@Suite("WindowCoordinator placement", .serialized)
+struct WindowPlacementTests {
+    let prefix = "BroadcastTests.placement.\(UUID().uuidString)"
+
+    func removeSavedFrames() {
+        for kind in AppWindow.allCases {
+            UserDefaults.standard.removeObject(forKey: "NSWindow Frame \(prefix).\(kind.rawValue)")
+        }
+    }
+
+    @Test func firstOpenIsCentredAfterLayout() throws {
+        defer { removeSavedFrames() }
+        let coordinator = WindowCoordinator(application: FakeApplication(), autosavePrefix: prefix)
+        coordinator.open(.settings)
+        defer { coordinator.close(.settings) }
+        let window = try #require(coordinator.window(for: .settings))
+        let screen = try #require(window.screen ?? NSScreen.main)
+        #expect(window.frame.width > 100)
+        #expect(window.frame.height > 60)
+        #expect(abs(window.frame.midX - screen.visibleFrame.midX) < 2)
+    }
+
+    @Test func reopenRestoresTheSavedPosition() throws {
+        defer { removeSavedFrames() }
+        let coordinator = WindowCoordinator(application: FakeApplication(), autosavePrefix: prefix)
+        coordinator.open(.settings)
+        let first = try #require(coordinator.window(for: .settings))
+        let screen = try #require(first.screen ?? NSScreen.main).visibleFrame
+        let origin = NSPoint(x: screen.minX + 40, y: screen.minY + 60)
+        first.setFrameOrigin(origin)
+        coordinator.close(.settings)
+
+        coordinator.open(.settings)
+        defer { coordinator.close(.settings) }
+        let second = try #require(coordinator.window(for: .settings))
+        #expect(second !== first)
+        #expect(abs(second.frame.minX - origin.x) < 1)
+        #expect(abs(second.frame.minY - origin.y) < 1)
     }
 }
