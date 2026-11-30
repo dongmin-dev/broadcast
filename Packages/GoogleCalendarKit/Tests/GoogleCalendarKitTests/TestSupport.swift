@@ -1,5 +1,6 @@
 import Foundation
 import Synchronization
+import Testing
 @testable import GoogleCalendarKit
 
 /// A transport that answers from a handler and records every request.
@@ -41,8 +42,9 @@ final class StubUserAgent: AuthorizationUserAgent {
         self.overrideState = overrideState
     }
 
-    func authorize(configuration: GoogleAuthConfiguration, makeAuthorizationURL: @Sendable (URL) -> URL) async throws -> URL {
+    func authorize(configuration: GoogleAuthConfiguration, expectedState: String, makeAuthorizationURL: @Sendable (URL) -> URL) async throws -> URL {
         let url = makeAuthorizationURL(redirectURI)
+        #expect(queryItems(url)["state"] == expectedState)
         capturedURL.withLock { $0 = url }
         let state = overrideState ?? queryItems(url)["state"] ?? ""
         var pairs = [("state", state)]
@@ -53,7 +55,7 @@ final class StubUserAgent: AuthorizationUserAgent {
 }
 
 final class CancellingUserAgent: AuthorizationUserAgent {
-    func authorize(configuration: GoogleAuthConfiguration, makeAuthorizationURL: @Sendable (URL) -> URL) async throws -> URL {
+    func authorize(configuration: GoogleAuthConfiguration, expectedState: String, makeAuthorizationURL: @Sendable (URL) -> URL) async throws -> URL {
         throw CancellationError()
     }
 }
@@ -78,16 +80,25 @@ final class TestClock: Sendable {
 
 let testConfiguration = GoogleAuthConfiguration(clientID: "test-client.apps.googleusercontent.com", clientSecret: "test-secret")
 
-/// Fixed token provider for client tests.
+/// Token provider for client tests. Tokens are `token-<n>` in session `s<k>`.
 final class StubTokens: AccessTokenProvider {
-    private let state = Mutex<(token: Int, forced: Int)>((1, 0))
+    private let state = Mutex<(token: Int, forced: Int, session: Int)>((1, 0, 1))
     var forcedRefreshes: Int { state.withLock { $0.forced } }
 
-    func accessToken(forceRefresh: Bool) async throws -> String {
-        state.withLock { state in
+    /// Simulates the user signing in to another account.
+    func switchSession() { state.withLock { $0.session += 1 } }
+
+    func accessToken(forceRefresh: Bool, session: String?) async throws -> AccessToken {
+        try state.withLock { state in
+            let current = "s\(state.session)"
+            if let session, session != current { throw GoogleCalendarError.sessionChanged }
             if forceRefresh { state.token += 1; state.forced += 1 }
-            return "token-\(state.token)"
+            return AccessToken(value: "token-\(state.token)", sessionID: current)
         }
+    }
+
+    func isCurrentSession(_ sessionID: String) async -> Bool {
+        state.withLock { "s\($0.session)" == sessionID }
     }
 }
 

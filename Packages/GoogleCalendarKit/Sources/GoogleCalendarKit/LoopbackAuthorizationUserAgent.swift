@@ -8,10 +8,12 @@ import Synchronization
 ///
 /// Implementations start a redirect receiver, call `makeAuthorizationURL` with its
 /// redirect URI, show the resulting URL to the user and return the URL Google
-/// redirected back to. Tests substitute a stub.
+/// redirected back to with `expectedState`. Redirects carrying another `state` (e.g. a
+/// stale callback revisited in the browser) should be ignored. Tests substitute a stub.
 public protocol AuthorizationUserAgent: Sendable {
     func authorize(
         configuration: GoogleAuthConfiguration,
+        expectedState: String,
         makeAuthorizationURL: @Sendable (_ redirectURI: URL) -> URL
     ) async throws -> URL
 }
@@ -40,9 +42,13 @@ public struct LoopbackAuthorizationUserAgent: AuthorizationUserAgent {
 
     public func authorize(
         configuration: GoogleAuthConfiguration,
+        expectedState: String,
         makeAuthorizationURL: @Sendable (URL) -> URL
     ) async throws -> URL {
-        let server = try LoopbackRedirectServer(host: configuration.redirectHost, port: configuration.redirectPort, path: configuration.redirectPath)
+        let server = try LoopbackRedirectServer(
+            host: configuration.redirectHost, port: configuration.redirectPort,
+            path: configuration.redirectPath, expectedState: expectedState
+        )
         defer { server.stop() }
         let port = try await server.start()
         let redirectURI = try configuration.redirectURI(port: port)
@@ -77,10 +83,12 @@ final class LoopbackRedirectServer: Sendable {
     private let queue = DispatchQueue(label: "GoogleCalendarKit.LoopbackRedirectServer")
     private let path: String
     private let host: String
+    private let expectedState: String
     private let state = Mutex(State())
 
-    init(host: String, port: UInt16?, path: String) throws {
+    init(host: String, port: UInt16?, path: String, expectedState: String) throws {
         self.path = path
+        self.expectedState = expectedState
         let host = host.hasPrefix("[") && host.hasSuffix("]") ? String(host.dropFirst().dropLast()) : host
         self.host = host
         let parameters = NWParameters.tcp
@@ -207,6 +215,12 @@ final class LoopbackRedirectServer: Sendable {
             return
         }
         let query = FormEncoding.decode(URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedQuery ?? "")
+        // Not this attempt's callback (e.g. an old one reloaded in the browser): answer it,
+        // but keep waiting for the real one.
+        guard query["state"] == expectedState else {
+            send(status: "400 Bad Request", body: Self.stalePage, on: connection)
+            return
+        }
         let succeeded = query["code"] != nil && query["error"] == nil
         send(status: "200 OK", body: Self.page(succeeded: succeeded), on: connection)
         let continuation: CheckedContinuation<URL, any Error>? = state.withLock { state in
@@ -225,6 +239,12 @@ final class LoopbackRedirectServer: Sendable {
             connection.cancel()
         })
     }
+
+    static let stalePage = """
+        <!doctype html><html><head><meta charset="utf-8"><title>Google Calendar sign-in</title></head>\
+        <body><p>This sign-in link is out of date. If a sign-in is in progress, finish it in the most \
+        recent Google tab; otherwise start again from the app.</p></body></html>
+        """
 
     static func page(succeeded: Bool) -> String {
         // The app still has to exchange the code and check the granted permissions, so this

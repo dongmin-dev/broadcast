@@ -1,4 +1,5 @@
 import Foundation
+import Security
 import Synchronization
 import Testing
 @testable import GoogleCalendarKit
@@ -31,7 +32,8 @@ private func googleStub(
 
 private func signedInCredential(expiry: Date, refreshToken: String = "1//stored", email: String? = "me@example.com") -> StoredCredential {
     StoredCredential(accessToken: "ya29.stored", accessTokenExpiry: expiry, refreshToken: refreshToken,
-                     grantedScopes: GoogleAuthConfiguration.defaultScopes, email: email)
+                     grantedScopes: GoogleAuthConfiguration.defaultScopes, email: email,
+                     clientID: testConfiguration.clientID, sessionID: "session-stored")
 }
 
 @MainActor
@@ -296,7 +298,7 @@ struct GoogleAuthTests {
         #expect(transport.requests(to: "oauth2.googleapis.com", path: "/revoke").isEmpty)
     }
 
-    @Test("Signing out while a replacement sign-in revokes the old account leaves the user signed out")
+    @Test("Signing out while the old account's grant is being revoked leaves the user signed out")
     func signOutDuringReplacement() async throws {
         let store = InMemoryCredentialStore()
         try store.saveCredential(signedInCredential(expiry: .distantFuture, refreshToken: "1//old", email: "old@example.com"))
@@ -314,11 +316,14 @@ struct GoogleAuthTests {
         while transport.requests(to: "oauth2.googleapis.com", path: "/revoke").isEmpty {
             try await Task.sleep(for: .milliseconds(5))
         }
+        // The replacement was installed before the old grant's revocation started.
+        #expect(try store.loadCredential()?.refreshToken == "1//refresh-1")
         try await auth.signOut()
-        await #expect(throws: GoogleCalendarError.signInCancelled) { try await signIn.value }
+        _ = try? await signIn.value
         #expect(!auth.isSignedIn)
         #expect(auth.accountEmail == nil)
         #expect(try store.loadCredential() == nil)
+        #expect(transport.requests(to: "oauth2.googleapis.com", path: "/revoke").map { formBody($0)["token"] } == ["1//old", "1//refresh-1"])
     }
 
     @Test("Concurrent 401 retries all use the refreshed token while the email lookup is slow")
@@ -348,4 +353,167 @@ struct GoogleAuthTests {
         #expect(auth.accountEmail == "me@example.com")
         #expect(try store.loadCredential()?.accessToken == "ya29.new")
     }
+
+    // MARK: Session transitions
+
+    @Test("Incomplete consent for the signed-in account keeps its grant and session")
+    func incompleteConsentSameAccount() async throws {
+        let store = InMemoryCredentialStore()
+        try store.saveCredential(signedInCredential(expiry: .distantFuture))
+        let transport = googleStub(token: { _ in
+            (200, json(#"{"access_token":"a","expires_in":3600,"refresh_token":"r","scope":"https://www.googleapis.com/auth/calendar.calendarlist.readonly"}"#))
+        })
+        let auth = GoogleAuth(configuration: testConfiguration, store: store, transport: transport, userAgent: StubUserAgent())
+        await #expect(throws: GoogleCalendarError.missingScopes([GoogleAuthConfiguration.eventsReadOnlyScope])) {
+            try await auth.signIn()
+        }
+        #expect(transport.requests(to: "oauth2.googleapis.com", path: "/revoke").isEmpty)
+        #expect(auth.isSignedIn)
+        #expect(try store.loadCredential()?.refreshToken == "1//stored")
+    }
+
+    @Test("Incomplete consent for a different account revokes only the new grant")
+    func incompleteConsentOtherAccount() async throws {
+        let store = InMemoryCredentialStore()
+        try store.saveCredential(signedInCredential(expiry: .distantFuture, refreshToken: "1//old", email: "old@example.com"))
+        let transport = googleStub(token: { _ in
+            (200, json(#"{"access_token":"a","expires_in":3600,"refresh_token":"r","scope":"https://www.googleapis.com/auth/calendar.calendarlist.readonly"}"#))
+        })
+        let auth = GoogleAuth(configuration: testConfiguration, store: store, transport: transport, userAgent: StubUserAgent())
+        await #expect(throws: GoogleCalendarError.missingScopes([GoogleAuthConfiguration.eventsReadOnlyScope])) {
+            try await auth.signIn()
+        }
+        #expect(transport.requests(to: "oauth2.googleapis.com", path: "/revoke").map { formBody($0)["token"] } == ["r"])
+        #expect(auth.isSignedIn)
+        #expect(auth.accountEmail == "old@example.com")
+    }
+
+    @Test("Sign-in waits for a pending sign-out revocation before contacting Google")
+    func signInWaitsForRevocation() async throws {
+        let store = InMemoryCredentialStore()
+        try store.saveCredential(signedInCredential(expiry: .distantFuture))
+        let events = Recorder<String>()
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/revoke":
+                events.append("revoke-start")
+                try? await Task.sleep(for: .milliseconds(200))
+                events.append("revoke-end")
+                return (200, [:], Data())
+            case "/token":
+                events.append("token")
+                return (200, [:], tokenJSON)
+            default:
+                return (200, [:], json(#"{"id":"me@example.com"}"#))
+            }
+        }
+        let agent = StubUserAgent()
+        let auth = GoogleAuth(configuration: testConfiguration, store: store, transport: transport, userAgent: agent)
+        let signOut = Task { try await auth.signOut() }
+        while events.values.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(!auth.isSignedIn)
+        try await auth.signIn()
+        try await signOut.value
+        #expect(events.values == ["revoke-start", "revoke-end", "token"])
+        #expect(auth.isSignedIn)
+    }
+
+    @Test("A failed Keychain write keeps the previous session and does not revoke it")
+    func replacementSaveFails() async throws {
+        let store = FlakyStore()
+        try store.saveCredential(signedInCredential(expiry: .distantFuture, refreshToken: "1//old", email: "old@example.com"))
+        let transport = googleStub()
+        let auth = GoogleAuth(configuration: testConfiguration, store: store, transport: transport, userAgent: StubUserAgent())
+        store.failWrites = true
+        await #expect(throws: GoogleCalendarError.keychain(errSecIO)) { try await auth.signIn() }
+        #expect(auth.accountEmail == "old@example.com")
+        #expect(transport.requests(to: "oauth2.googleapis.com", path: "/revoke").isEmpty)
+        #expect(try await auth.accessToken(forceRefresh: false) == "ya29.stored")
+    }
+
+    @Test("Switching accounts installs the new session before revoking the old one")
+    func switchOrder() async throws {
+        let store = InMemoryCredentialStore()
+        try store.saveCredential(signedInCredential(expiry: .distantFuture, refreshToken: "1//old", email: "old@example.com"))
+        let storedAtRevoke = Recorder<String?>()
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/token": return (200, [:], tokenJSON)
+            case "/revoke":
+                storedAtRevoke.append(try? store.loadCredential()?.refreshToken)
+                return (200, [:], Data())
+            default: return (200, [:], json(#"{"id":"me@example.com"}"#))
+            }
+        }
+        let auth = GoogleAuth(configuration: testConfiguration, store: store, transport: transport, userAgent: StubUserAgent())
+        try await auth.signIn()
+        #expect(storedAtRevoke.values == ["1//refresh-1"])
+    }
+
+    @Test("A stored credential for another client ID is not restored")
+    func otherClientID() throws {
+        let store = InMemoryCredentialStore()
+        var credential = signedInCredential(expiry: .distantFuture)
+        credential.clientID = "other.apps.googleusercontent.com"
+        try store.saveCredential(credential)
+        let auth = GoogleAuth(configuration: testConfiguration, store: store, transport: googleStub(), userAgent: StubUserAgent())
+        #expect(!auth.isSignedIn)
+        #expect(try store.loadCredential() == nil)
+    }
+
+    @Test("A stored credential missing a required scope is not restored")
+    func missingStoredScope() throws {
+        let store = InMemoryCredentialStore()
+        var credential = signedInCredential(expiry: .distantFuture)
+        credential.grantedScopes = [GoogleAuthConfiguration.calendarListReadOnlyScope]
+        try store.saveCredential(credential)
+        let auth = GoogleAuth(configuration: testConfiguration, store: store, transport: googleStub(), userAgent: StubUserAgent())
+        #expect(!auth.isSignedIn)
+    }
+
+    @Test("A stored credential without a client ID (older format) is not restored")
+    func legacyCredential() throws {
+        let store = InMemoryCredentialStore()
+        let legacy = #"{"accessToken":"a","accessTokenExpiry":0,"refreshToken":"r","grantedScopes":["https://www.googleapis.com/auth/calendar.events.readonly","https://www.googleapis.com/auth/calendar.calendarlist.readonly"]}"#
+        try store.setData(json(legacy), forKey: StoredCredential.storageKey)
+        let auth = GoogleAuth(configuration: testConfiguration, store: store, transport: googleStub(), userAgent: StubUserAgent())
+        #expect(!auth.isSignedIn)
+    }
+
+    @Test("Tokens are bound to their session; a new sign-in starts a new one")
+    func sessionBinding() async throws {
+        let store = InMemoryCredentialStore()
+        try store.saveCredential(signedInCredential(expiry: .distantFuture, email: "old@example.com"))
+        let auth = GoogleAuth(configuration: testConfiguration, store: store, transport: googleStub(), userAgent: StubUserAgent())
+        let first = try await auth.accessToken(forceRefresh: false, session: nil)
+        #expect(first.sessionID == "session-stored")
+        #expect(await auth.isCurrentSession("session-stored"))
+        try await auth.signIn()
+        #expect(!(await auth.isCurrentSession("session-stored")))
+        await #expect(throws: GoogleCalendarError.sessionChanged) {
+            try await auth.accessToken(forceRefresh: true, session: "session-stored")
+        }
+        let second = try await auth.accessToken(forceRefresh: false, session: nil)
+        #expect(second.sessionID != first.sessionID)
+        // Refreshing keeps the session.
+        let refreshed = try await auth.accessToken(forceRefresh: true, session: second.sessionID)
+        #expect(refreshed.sessionID == second.sessionID)
+    }
+}
+
+/// A store whose writes can be made to fail.
+private final class FlakyStore: CredentialStore {
+    private let inner = InMemoryCredentialStore()
+    private let failing = Mutex(false)
+    var failWrites: Bool {
+        get { failing.withLock { $0 } }
+        set { failing.withLock { $0 = newValue } }
+    }
+
+    func data(forKey key: String) throws -> Data? { try inner.data(forKey: key) }
+    func setData(_ data: Data, forKey key: String) throws {
+        if failWrites { throw GoogleCalendarError.keychain(errSecIO) }
+        try inner.setData(data, forKey: key)
+    }
+    func removeData(forKey key: String) throws { try inner.removeData(forKey: key) }
 }

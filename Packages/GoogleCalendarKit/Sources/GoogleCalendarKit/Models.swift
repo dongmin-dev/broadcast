@@ -30,10 +30,19 @@ public enum ResponseStatus: String, Sendable, Hashable, Codable {
     case none
 }
 
-/// One event (or one instance of a recurring event).
+/// One event (or one occurrence of a recurring event).
 public struct GoogleCalendarEvent: Sendable, Hashable, Identifiable {
+    /// Unique across calendars and stable across fetches: the calendar ID and the Google
+    /// event ID combined (see ``makeID(calendarID:eventID:)``). Each occurrence of a
+    /// recurring event has its own ID, which stays the same when that occurrence is moved,
+    /// so it is safe to key per-occurrence state (e.g. snoozes) by it.
     public var id: String
+    /// Google's event ID. Unique only within ``calendarID``. For an occurrence of a
+    /// recurring event this is the instance ID (`<recurringEventID>_<original start>`).
+    public var eventID: String
     public var calendarID: String
+    /// For an occurrence of a recurring event, the ID of the recurring event.
+    public var recurringEventID: String?
     /// iCalendar UID; the same event seen through two calendars shares it.
     public var iCalUID: String?
     public var title: String
@@ -50,12 +59,15 @@ public struct GoogleCalendarEvent: Sendable, Hashable, Identifiable {
     public var htmlLink: URL?
 
     public init(
-        id: String, calendarID: String, iCalUID: String? = nil, title: String, start: Date, end: Date,
+        eventID: String, calendarID: String, recurringEventID: String? = nil, iCalUID: String? = nil,
+        title: String, start: Date, end: Date,
         isAllDay: Bool, isCancelled: Bool, selfResponseStatus: ResponseStatus,
         conferenceURL: URL?, location: String?, description: String?, htmlLink: URL?
     ) {
-        self.id = id
+        self.id = Self.makeID(calendarID: calendarID, eventID: eventID)
+        self.eventID = eventID
         self.calendarID = calendarID
+        self.recurringEventID = recurringEventID
         self.iCalUID = iCalUID
         self.title = title
         self.start = start
@@ -67,6 +79,12 @@ public struct GoogleCalendarEvent: Sendable, Hashable, Identifiable {
         self.location = location
         self.description = description
         self.htmlLink = htmlLink
+    }
+
+    /// `<calendarID>/<eventID>`, each percent-encoded so that `/` cannot appear inside
+    /// either part and the combination is unambiguous.
+    public static func makeID(calendarID: String, eventID: String) -> String {
+        FormEncoding.escape(calendarID) + "/" + FormEncoding.escape(eventID)
     }
 }
 
@@ -134,6 +152,7 @@ struct EventResource: Decodable {
     }
 
     let id: String
+    let recurringEventId: String?
     let iCalUID: String?
     let status: String?
     let summary: String?
@@ -170,8 +189,9 @@ enum EventMapping {
         let conference = (resource.hangoutLink ?? videoEntry).flatMap { URL(string: $0) }
 
         return GoogleCalendarEvent(
-            id: resource.id,
+            eventID: resource.id,
             calendarID: calendarID,
+            recurringEventID: resource.recurringEventId,
             iCalUID: resource.iCalUID,
             title: resource.summary ?? "",
             start: start,

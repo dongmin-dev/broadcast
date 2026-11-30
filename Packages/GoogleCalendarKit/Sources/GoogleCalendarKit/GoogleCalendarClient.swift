@@ -27,6 +27,7 @@ public struct GoogleCalendarClient: Sendable {
     private let retryPolicy: RetryPolicy
     private let allDayTimeZone: TimeZone
     private let sleep: @Sendable (Duration) async throws -> Void
+    private let now: @Sendable () -> Date
     private let pageSize: Int
     private static let logger = Logger(subsystem: "GoogleCalendarKit", category: "GoogleCalendarClient")
     /// Safety stop for runaway paging.
@@ -44,7 +45,7 @@ public struct GoogleCalendarClient: Sendable {
         allDayTimeZone: TimeZone = .current
     ) {
         self.init(auth: auth, transport: transport, retryPolicy: retryPolicy, allDayTimeZone: allDayTimeZone,
-                  pageSize: 250, sleep: { try await Task.sleep(for: $0) })
+                  pageSize: 250, sleep: { try await Task.sleep(for: $0) }, now: { Date() })
     }
 
     init(
@@ -53,8 +54,10 @@ public struct GoogleCalendarClient: Sendable {
         retryPolicy: RetryPolicy,
         allDayTimeZone: TimeZone,
         pageSize: Int,
-        sleep: @escaping @Sendable (Duration) async throws -> Void
+        sleep: @escaping @Sendable (Duration) async throws -> Void,
+        now: @escaping @Sendable () -> Date = { Date() }
     ) {
+        self.now = now
         self.tokens = auth
         self.transport = transport
         self.retryPolicy = retryPolicy
@@ -67,13 +70,21 @@ public struct GoogleCalendarClient: Sendable {
 
     /// All calendars in the user's calendar list, including ones hidden in the Google
     /// Calendar UI (see ``GoogleCalendar/isHidden``).
+    ///
+    /// Every request of one call uses the same sign-in session. If the user signs out or
+    /// switches accounts meanwhile, it throws ``GoogleCalendarError/sessionChanged``
+    /// rather than returning a mix of accounts.
     public func calendars() async throws -> [GoogleCalendar] {
+        try await withSession { session in try await calendars(session: session) }
+    }
+
+    private func calendars(session: String) async throws -> [GoogleCalendar] {
         var result: [GoogleCalendar] = []
         var pageToken: String?
         for _ in 0..<Self.maxPages {
             var query = [("maxResults", "250"), ("showHidden", "true")]
             if let pageToken { query.append(("pageToken", pageToken)) }
-            let page: CalendarListPage = try await get(path: ["users", "me", "calendarList"], query: query)
+            let page: CalendarListPage = try await get(session: session, path: ["users", "me", "calendarList"], query: query)
             result += (page.items ?? []).filter { $0.deleted != true }.map(GoogleCalendar.init)
             pageToken = page.nextPageToken
             if pageToken == nil { return result }
@@ -91,16 +102,21 @@ public struct GoogleCalendarClient: Sendable {
         to end: Date,
         includeCancelled: Bool = false
     ) async throws -> [GoogleCalendarEvent] {
+        // An empty or reversed interval contains nothing.
+        guard start < end else { return [] }
         let ids = Array(Set(calendarIDs)).sorted()
-        let perCalendar = try await withThrowingTaskGroup(of: [GoogleCalendarEvent].self) { group in
-            for id in ids {
-                group.addTask {
-                    try await events(calendarID: id, from: start, to: end, includeCancelled: includeCancelled)
+        guard !ids.isEmpty else { return [] }
+        let perCalendar = try await withSession { session in
+            try await withThrowingTaskGroup(of: [GoogleCalendarEvent].self) { group in
+                for id in ids {
+                    group.addTask {
+                        try await events(session: session, calendarID: id, from: start, to: end, includeCancelled: includeCancelled)
+                    }
                 }
+                var all: [GoogleCalendarEvent] = []
+                for try await events in group { all += events }
+                return all
             }
-            var all: [GoogleCalendarEvent] = []
-            for try await events in group { all += events }
-            return all
         }
         return perCalendar.sorted {
             ($0.start, $0.end, $0.calendarID, $0.id) < ($1.start, $1.end, $1.calendarID, $1.id)
@@ -113,7 +129,7 @@ public struct GoogleCalendarClient: Sendable {
     /// overlap is reapplied after mapping.
     static let allDayQueryPadding: TimeInterval = 26 * 3600
 
-    func events(calendarID: String, from start: Date, to end: Date, includeCancelled: Bool) async throws -> [GoogleCalendarEvent] {
+    func events(session: String, calendarID: String, from start: Date, to end: Date, includeCancelled: Bool) async throws -> [GoogleCalendarEvent] {
         var result: [GoogleCalendarEvent] = []
         var pageToken: String?
         var complete = false
@@ -127,7 +143,7 @@ public struct GoogleCalendarClient: Sendable {
             ]
             if includeCancelled { query.append(("showDeleted", "true")) }
             if let pageToken { query.append(("pageToken", pageToken)) }
-            let page: EventsPage = try await get(path: ["calendars", calendarID, "events"], query: query)
+            let page: EventsPage = try await get(session: session, path: ["calendars", calendarID, "events"], query: query)
             result += (page.items ?? []).compactMap {
                 EventMapping.event(from: $0, calendarID: calendarID, allDayTimeZone: allDayTimeZone)
             }
@@ -158,9 +174,18 @@ public struct GoogleCalendarClient: Sendable {
         return URL(string: "\(base)/\(encodedPath)\(queryString)")!
     }
 
-    private func get<T: Decodable>(path: [String], query: [(String, String)]) async throws -> T {
+    /// Runs `body` with the current session ID and discards its result if the session
+    /// ended before it finished.
+    private func withSession<T: Sendable>(_ body: (String) async throws -> T) async throws -> T {
+        let session = try await tokens.accessToken(forceRefresh: false, session: nil).sessionID
+        let result = try await body(session)
+        guard await tokens.isCurrentSession(session) else { throw GoogleCalendarError.sessionChanged }
+        return result
+    }
+
+    private func get<T: Decodable>(session: String, path: [String], query: [(String, String)]) async throws -> T {
         let url = Self.url(path: path, query: query)
-        let data = try await authorizedData(for: url)
+        let data = try await authorizedData(for: url, session: session)
         do {
             return try JSONDecoder().decode(T.self, from: data)
         } catch {
@@ -169,10 +194,11 @@ public struct GoogleCalendarClient: Sendable {
     }
 
     /// GET with bearer token: refresh-and-retry once on 401; back off on rate limits and 5xx.
-    private func authorizedData(for url: URL) async throws -> Data {
+    /// Every token comes from `session`; a session change surfaces as `sessionChanged`.
+    private func authorizedData(for url: URL, session: String) async throws -> Data {
         var refreshedAfter401 = false
         var retries = 0
-        var token = try await tokens.accessToken(forceRefresh: false)
+        var token = try await tokens.accessToken(forceRefresh: false, session: session).value
         while true {
             try Task.checkCancellation()
             var request = URLRequest(url: url)
@@ -185,13 +211,13 @@ public struct GoogleCalendarClient: Sendable {
             let apiError = APIErrorBody.decode(data)
             let isRateLimit = status == 429 || (status == 403 && apiError.isRateLimit)
             if isRateLimit || [500, 502, 503, 504].contains(status) {
-                let retryAfter = response.retryAfter
+                let retryAfter = response.retryAfter(now: now())
                 if retries < retryPolicy.maxRetries, let delay = delay(forRetry: retries, retryAfter: retryAfter) {
                     retries += 1
                     Self.logger.info("HTTP \(status) from Calendar API; retry \(retries) after \(delay)")
                     try await sleep(delay)
                     // The access token may have expired while waiting.
-                    token = try await tokens.accessToken(forceRefresh: false)
+                    token = try await tokens.accessToken(forceRefresh: false, session: session).value
                     continue
                 }
                 if isRateLimit { throw GoogleCalendarError.rateLimited(retryAfter: retryAfter) }
@@ -201,7 +227,7 @@ public struct GoogleCalendarClient: Sendable {
             case 401:
                 if refreshedAfter401 { throw GoogleCalendarError.unauthorized }
                 refreshedAfter401 = true
-                token = try await tokens.accessToken(forceRefresh: true)
+                token = try await tokens.accessToken(forceRefresh: true, session: session).value
                 continue
             case 403:
                 throw GoogleCalendarError.forbidden(reason: apiError.reason, message: apiError.message)
@@ -215,7 +241,7 @@ public struct GoogleCalendarClient: Sendable {
 
     private func delay(forRetry attempt: Int, retryAfter: TimeInterval?) -> Duration? {
         if let retryAfter {
-            // `retryAfter` is finite and non-negative (see `HTTPURLResponse.retryAfter`);
+            // `retryAfter` is finite and non-negative (see `RetryAfter.parse`);
             // compare in seconds before converting so huge values cannot overflow.
             let components = retryPolicy.maxDelay.components
             let maxSeconds = Double(components.seconds) + Double(components.attoseconds) / 1e18

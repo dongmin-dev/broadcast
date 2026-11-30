@@ -162,9 +162,46 @@ struct StoredCredential: Codable, Sendable, Equatable {
     var refreshToken: String
     var grantedScopes: [String]
     var email: String?
+    /// OAuth client the tokens were issued to. A credential for another client is not restored.
+    var clientID: String?
+    /// Identifies one sign-in. Survives token refresh; a new sign-in gets a new one.
+    var sessionID: String
+
+    init(
+        accessToken: String, accessTokenExpiry: Date, refreshToken: String, grantedScopes: [String],
+        email: String?, clientID: String?, sessionID: String = UUID().uuidString
+    ) {
+        self.accessToken = accessToken
+        self.accessTokenExpiry = accessTokenExpiry
+        self.refreshToken = refreshToken
+        self.grantedScopes = grantedScopes
+        self.email = email
+        self.clientID = clientID
+        self.sessionID = sessionID
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case accessToken, accessTokenExpiry, refreshToken, grantedScopes, email, clientID, sessionID
+    }
+
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        accessToken = try c.decode(String.self, forKey: .accessToken)
+        accessTokenExpiry = try c.decode(Date.self, forKey: .accessTokenExpiry)
+        refreshToken = try c.decode(String.self, forKey: .refreshToken)
+        grantedScopes = try c.decode([String].self, forKey: .grantedScopes)
+        email = try c.decodeIfPresent(String.self, forKey: .email)
+        clientID = try c.decodeIfPresent(String.self, forKey: .clientID)
+        sessionID = try c.decodeIfPresent(String.self, forKey: .sessionID) ?? UUID().uuidString
+    }
 
     func isAccessTokenValid(at now: Date, leeway: TimeInterval = 60) -> Bool {
         accessTokenExpiry.timeIntervalSince(now) > leeway
+    }
+
+    /// Whether this credential was issued to `configuration`'s client and covers its scopes.
+    func isCompatible(with configuration: GoogleAuthConfiguration) -> Bool {
+        clientID == configuration.clientID && configuration.scopes.allSatisfy(grantedScopes.contains)
     }
 }
 

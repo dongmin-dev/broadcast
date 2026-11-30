@@ -123,7 +123,7 @@ struct OAuthEndpoint: Sendable {
                 throw GoogleCalendarError.oauth(error: error.error, description: error.errorDescription)
             }
             if response.statusCode == 429 {
-                throw GoogleCalendarError.rateLimited(retryAfter: response.retryAfter)
+                throw GoogleCalendarError.rateLimited(retryAfter: response.retryAfter(now: Date()))
             }
             throw GoogleCalendarError.http(status: response.statusCode, message: String(data: data, encoding: .utf8))
         }
@@ -136,12 +136,34 @@ struct OAuthEndpoint: Sendable {
 }
 
 extension HTTPURLResponse {
-    /// `Retry-After` in seconds, or `nil` when missing, not numeric, negative or not finite.
-    var retryAfter: TimeInterval? {
-        guard let raw = value(forHTTPHeaderField: "Retry-After"),
-              let seconds = TimeInterval(raw.trimmingCharacters(in: .whitespaces)),
-              seconds.isFinite, seconds >= 0
-        else { return nil }
-        return seconds
+    /// `Retry-After` as a delay in seconds from `now`, or `nil` when missing or invalid.
+    /// Accepts delay-seconds and HTTP-dates (RFC 9110); a date in the past means 0.
+    func retryAfter(now: Date) -> TimeInterval? {
+        guard let raw = value(forHTTPHeaderField: "Retry-After") else { return nil }
+        return RetryAfter.parse(raw, now: now)
+    }
+}
+
+enum RetryAfter {
+    static func parse(_ raw: String, now: Date) -> TimeInterval? {
+        let value = raw.trimmingCharacters(in: .whitespaces)
+        if let seconds = TimeInterval(value) {
+            return seconds.isFinite && seconds >= 0 ? seconds : nil
+        }
+        guard let date = httpDate(value) else { return nil }
+        return max(0, date.timeIntervalSince(now))
+    }
+
+    /// IMF-fixdate, plus the obsolete RFC 850 and asctime forms.
+    static func httpDate(_ value: String) -> Date? {
+        let formats = ["EEE, dd MMM yyyy HH:mm:ss zzz", "EEEE, dd-MMM-yy HH:mm:ss zzz", "EEE MMM d HH:mm:ss yyyy"]
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "GMT")
+        for format in formats {
+            formatter.dateFormat = format
+            if let date = formatter.date(from: value) { return date }
+        }
+        return nil
     }
 }

@@ -23,7 +23,7 @@ struct LoopbackTests {
     @Test("Receives the redirect on a random loopback port")
     func receivesRedirect() async throws {
         let agent = LoopbackAuthorizationUserAgent(timeout: .seconds(10), open: Self.browser(appending: "state=abc&code=4%2F0xyz", probeOtherPathFirst: true))
-        let redirect = try await agent.authorize(configuration: testConfiguration) { redirectURI in
+        let redirect = try await agent.authorize(configuration: testConfiguration, expectedState: "abc") { redirectURI in
             #expect(redirectURI.host == "127.0.0.1")
             #expect(redirectURI.path == "/oauth2redirect")
             #expect((redirectURI.port ?? 0) > 0)
@@ -38,7 +38,7 @@ struct LoopbackTests {
     func timeout() async throws {
         let agent = LoopbackAuthorizationUserAgent(timeout: .milliseconds(200), open: { _ in true })
         await #expect(throws: GoogleCalendarError.signInCancelled) {
-            _ = try await agent.authorize(configuration: testConfiguration) { $0 }
+            _ = try await agent.authorize(configuration: testConfiguration, expectedState: "s") { $0 }
         }
     }
 
@@ -46,7 +46,7 @@ struct LoopbackTests {
     func browserUnavailable() async throws {
         let agent = LoopbackAuthorizationUserAgent(timeout: .seconds(5), open: { _ in false })
         await #expect(throws: GoogleCalendarError.browserUnavailable) {
-            _ = try await agent.authorize(configuration: testConfiguration) { $0 }
+            _ = try await agent.authorize(configuration: testConfiguration, expectedState: "s") { $0 }
         }
     }
 
@@ -77,7 +77,7 @@ struct LoopbackTests {
 
     @Test("start() after stop() fails instead of waiting forever", .timeLimit(.minutes(1)))
     func startAfterStop() async throws {
-        let server = try LoopbackRedirectServer(host: "127.0.0.1", port: nil, path: "/oauth2redirect")
+        let server = try LoopbackRedirectServer(host: "127.0.0.1", port: nil, path: "/oauth2redirect", expectedState: "s")
         server.stop()
         await #expect(throws: CancellationError.self) { _ = try await server.start() }
     }
@@ -86,9 +86,9 @@ struct LoopbackTests {
     func ipv6() async throws {
         let configuration = GoogleAuthConfiguration(clientID: "id", redirectHost: "::1")
         let agent = LoopbackAuthorizationUserAgent(timeout: .seconds(10), open: Self.browser(appending: "state=s&code=c"))
-        let redirect = try await agent.authorize(configuration: configuration) { redirectURI in
+        let redirect = try await agent.authorize(configuration: configuration, expectedState: "s") { redirectURI in
             #expect(redirectURI.absoluteString.hasPrefix("http://[::1]:"))
-            return AuthorizationRequest(configuration: configuration, redirectURI: redirectURI).url
+            return AuthorizationRequest(configuration: configuration, redirectURI: redirectURI, state: "s").url
         }
         #expect(queryItems(redirect)["code"] == "c")
     }
@@ -97,5 +97,25 @@ struct LoopbackTests {
     func neutralPage() {
         #expect(!LoopbackRedirectServer.page(succeeded: true).localizedCaseInsensitiveContains("signed in"))
         #expect(LoopbackRedirectServer.page(succeeded: true).contains("Return to the app"))
+    }
+
+    @Test("A stale callback with another state is answered with 400 and the listener keeps waiting")
+    func staleCallbackIgnored() async throws {
+        let staleStatus = Recorder<Int>()
+        let opener: LoopbackAuthorizationUserAgent.Opener = { authURL in
+            guard let redirect = queryItems(authURL)["redirect_uri"] else { return false }
+            Task {
+                let stale = try? await URLSession.shared.data(from: URL(string: redirect + "?state=old&code=stale")!)
+                staleStatus.append((stale?.1 as? HTTPURLResponse)?.statusCode ?? 0)
+                _ = try? await URLSession.shared.data(from: URL(string: redirect + "?state=current&code=fresh")!)
+            }
+            return true
+        }
+        let agent = LoopbackAuthorizationUserAgent(timeout: .seconds(10), open: opener)
+        let redirect = try await agent.authorize(configuration: testConfiguration, expectedState: "current") { redirectURI in
+            AuthorizationRequest(configuration: testConfiguration, redirectURI: redirectURI, state: "current").url
+        }
+        #expect(queryItems(redirect)["code"] == "fresh")
+        #expect(staleStatus.values == [400])
     }
 }

@@ -20,6 +20,9 @@ public enum GoogleCalendarError: Error, Sendable, Equatable {
     case reauthenticationRequired
     /// The token endpoint returned an OAuth error other than `invalid_grant`.
     case oauth(error: String, description: String?)
+    /// The user signed out or signed in to another account while a fetch was running;
+    /// its results were discarded.
+    case sessionChanged
     /// The API still answered 401 after refreshing the access token once.
     case unauthorized
     /// The API answered 403 for a reason other than rate limiting (e.g. insufficient permissions).

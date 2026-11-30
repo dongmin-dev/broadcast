@@ -10,10 +10,11 @@ private func makeClient(
     tokens: StubTokens = StubTokens(),
     retry: RetryPolicy = RetryPolicy(maxRetries: 2, baseDelay: .zero),
     pageSize: Int = 250,
-    sleeps: Recorder<Duration>? = nil
+    sleeps: Recorder<Duration>? = nil,
+    now: Date = Date(timeIntervalSince1970: 1_795_478_400)
 ) -> GoogleCalendarClient {
     GoogleCalendarClient(auth: tokens, transport: transport, retryPolicy: retry, allDayTimeZone: seoul,
-                         pageSize: pageSize, sleep: { duration in sleeps?.append(duration) })
+                         pageSize: pageSize, sleep: { duration in sleeps?.append(duration) }, now: { now })
 }
 
 private let eventsFixture = json("""
@@ -94,7 +95,7 @@ private let eventsFixture = json("""
 private func decodeFixture() throws -> [String: GoogleCalendarEvent] {
     let page = try JSONDecoder().decode(EventsPage.self, from: eventsFixture)
     let events = (page.items ?? []).compactMap { EventMapping.event(from: $0, calendarID: "primary", allDayTimeZone: seoul) }
-    return Dictionary(uniqueKeysWithValues: events.map { ($0.id, $0) })
+    return Dictionary(uniqueKeysWithValues: events.map { ($0.eventID, $0) })
 }
 
 @Suite("Event decoding")
@@ -232,7 +233,7 @@ struct GoogleCalendarClientTests {
             }
         }
         let events = try await makeClient(transport, pageSize: 2).events(calendarIDs: ["primary"], from: from, to: to)
-        #expect(events.map(\.id) == ["a", "b", "c", "d"])
+        #expect(events.map(\.eventID) == ["a", "b", "c", "d"])
         #expect(transport.requests.count == 3)
         // A page token containing + / = survives encoding.
         #expect(transport.requests[1].url?.query(percentEncoded: true)?.contains("pageToken=t%2B2%2F%3D%3D") == true)
@@ -249,12 +250,12 @@ struct GoogleCalendarClientTests {
         }
         let client = makeClient(transport)
         let events = try await client.events(calendarIDs: Set(["primary", "work", "primary"]), from: from, to: to)
-        #expect(events.map(\.id) == ["p1", "w1", "p2"])
+        #expect(events.map(\.eventID) == ["p1", "w1", "p2"])
         #expect(events.map(\.calendarID) == ["primary", "work", "primary"])
         #expect(transport.requests.count == 2)
 
         let withCancelled = try await client.events(calendarIDs: ["work"], from: from, to: to, includeCancelled: true)
-        #expect(withCancelled.map(\.id) == ["w1", "w2"])
+        #expect(withCancelled.map(\.eventID) == ["w1", "w2"])
         #expect(withCancelled.last?.isCancelled == true)
         #expect(queryItems(transport.requests.last!.url!)["showDeleted"] == "true")
     }
@@ -380,14 +381,14 @@ struct GoogleCalendarClientTests {
             """#))
         }
         let events = try await makeClient(transport).events(calendarIDs: ["la@example.com"], from: morningStart, to: morningEnd)
-        #expect(events.map(\.id) == ["today", "timed-inside"])
+        #expect(events.map(\.eventID) == ["today", "timed-inside"])
     }
 
     @Test("Overlap matches the API's timeMin/timeMax rule")
     func overlapRule() {
         let base = Date(timeIntervalSince1970: 1_000_000)
         func event(_ start: TimeInterval, _ end: TimeInterval) -> GoogleCalendarEvent {
-            GoogleCalendarEvent(id: "e", calendarID: "c", title: "", start: base + start, end: base + end, isAllDay: false,
+            GoogleCalendarEvent(eventID: "e", calendarID: "c", title: "", start: base + start, end: base + end, isAllDay: false,
                                 isCancelled: false, selfResponseStatus: .none, conferenceURL: nil, location: nil,
                                 description: nil, htmlLink: nil)
         }
@@ -430,5 +431,136 @@ struct GoogleCalendarClientTests {
             try await makeClient(transport, retry: retry, sleeps: sleeps).calendars()
         }
         #expect(sleeps.values == [.milliseconds(100), .milliseconds(200)])
+    }
+
+    // MARK: Sessions
+
+    @Test("A session change between pages throws sessionChanged instead of mixing accounts")
+    func sessionChangeBetweenPages() async throws {
+        let tokens = StubTokens()
+        let transport = StubTransport { request in
+            if queryItems(request.url!)["pageToken"] == nil {
+                tokens.switchSession()
+                return (200, [:], json(#"{"items":[{"id":"a","status":"confirmed","start":{"dateTime":"2026-11-24T01:00:00Z"},"end":{"dateTime":"2026-11-24T02:00:00Z"}}],"nextPageToken":"p2"}"#))
+            }
+            return (200, [:], json(#"{"items":[]}"#))
+        }
+        await #expect(throws: GoogleCalendarError.sessionChanged) {
+            try await makeClient(transport, tokens: tokens).events(calendarIDs: ["primary"], from: from, to: to)
+        }
+        #expect(transport.requests.count == 1)
+    }
+
+    @Test("A session change during the last request discards the results")
+    func sessionChangeDuringLastRequest() async throws {
+        let tokens = StubTokens()
+        let transport = StubTransport { _ in
+            tokens.switchSession()
+            return (200, [:], json(#"{"items":[{"id":"x","summary":"X"}]}"#))
+        }
+        await #expect(throws: GoogleCalendarError.sessionChanged) { try await makeClient(transport, tokens: tokens).calendars() }
+    }
+
+    @Test("A 401 retry is never sent under a new session")
+    func noRetryUnderNewSession() async throws {
+        let tokens = StubTokens()
+        let transport = StubTransport { _ in
+            tokens.switchSession()
+            return (401, [:], Data())
+        }
+        await #expect(throws: GoogleCalendarError.sessionChanged) { try await makeClient(transport, tokens: tokens).calendars() }
+        #expect(transport.requests.count == 1)
+        #expect(tokens.forcedRefreshes == 0)
+    }
+
+    // MARK: Ranges
+
+    @Test("Empty and reversed ranges return nothing without requests")
+    func emptyRanges() async throws {
+        let transport = StubTransport { _ in
+            (200, [:], json(#"{"items":[{"id":"span","status":"confirmed","start":{"dateTime":"2026-11-23T00:00:00Z"},"end":{"dateTime":"2026-11-26T00:00:00Z"}}]}"#))
+        }
+        let client = makeClient(transport)
+        #expect(try await client.events(calendarIDs: ["primary"], from: from, to: from).isEmpty)
+        #expect(try await client.events(calendarIDs: ["primary"], from: from, to: from.addingTimeInterval(-1)).isEmpty)
+        #expect(transport.requests.isEmpty)
+    }
+
+    // MARK: Retry-After dates
+
+    @Test("Retry-After as an HTTP-date is waited for")
+    func retryAfterHTTPDate() async throws {
+        let sleeps = Recorder<Duration>()
+        // `now` is 2026-11-24T00:00:00Z.
+        let transport = StubTransport { _ in (503, ["Retry-After": "Tue, 24 Nov 2026 00:00:10 GMT"], Data()) }
+        await #expect(throws: GoogleCalendarError.http(status: 503, message: nil)) {
+            try await makeClient(transport, sleeps: sleeps).calendars()
+        }
+        #expect(sleeps.values == [.seconds(10), .seconds(10)])
+    }
+
+    @Test("An HTTP-date beyond maxDelay is not waited for")
+    func retryAfterFarDate() async throws {
+        let sleeps = Recorder<Duration>()
+        let transport = StubTransport { _ in (429, ["Retry-After": "Tue, 24 Nov 2026 01:00:00 GMT"], Data()) }
+        await #expect(throws: GoogleCalendarError.rateLimited(retryAfter: 3600)) {
+            try await makeClient(transport, sleeps: sleeps).calendars()
+        }
+        #expect(sleeps.values.isEmpty)
+        #expect(transport.requests.count == 1)
+    }
+
+    @Test("Retry-After parsing", arguments: [
+        ("120", 120.0), ("0", 0.0), ("Tue, 24 Nov 2026 00:01:00 GMT", 60.0), ("Mon, 23 Nov 2026 00:00:00 GMT", 0.0),
+        ("Tuesday, 24-Nov-26 00:00:30 GMT", 30.0), ("Tue Nov 24 00:00:05 2026", 5.0),
+    ])
+    func retryAfterParsing(header: String, expected: Double) {
+        #expect(RetryAfter.parse(header, now: Date(timeIntervalSince1970: 1_795_478_400)) == expected)
+    }
+
+    @Test("Unparseable Retry-After values are ignored", arguments: ["soon", "", "Tue, 99 Nov 2026 00:00:00 GMT"])
+    func retryAfterInvalid(header: String) {
+        #expect(RetryAfter.parse(header, now: Date()) == nil)
+    }
+
+    // MARK: Event identity
+
+    @Test("The same Google event ID in two calendars yields distinct event IDs")
+    func identityAcrossCalendars() async throws {
+        let transport = StubTransport { _ in
+            (200, [:], json(#"{"items":[{"id":"shared123","status":"confirmed","start":{"dateTime":"2026-11-24T01:00:00Z"},"end":{"dateTime":"2026-11-24T02:00:00Z"}}]}"#))
+        }
+        let events = try await makeClient(transport).events(calendarIDs: ["me@example.com", "team@group.calendar.google.com"], from: from, to: to)
+        #expect(events.count == 2)
+        #expect(Set(events.map(\.id)).count == 2)
+        #expect(events.allSatisfy { $0.eventID == "shared123" })
+        #expect(events.map(\.id).sorted() == ["me%40example.com/shared123", "team%40group.calendar.google.com/shared123"])
+    }
+
+    @Test("Each occurrence of a recurring event has a stable, unique ID")
+    func recurringOccurrenceIDs() async throws {
+        let transport = StubTransport { _ in
+            (200, [:], json(#"""
+            {"items":[
+              {"id":"weekly_20261124T010000Z","recurringEventId":"weekly","status":"confirmed","summary":"1:1",
+               "start":{"dateTime":"2026-11-24T01:00:00Z"},"end":{"dateTime":"2026-11-24T01:30:00Z"}},
+              {"id":"weekly_20261124T030000Z","recurringEventId":"weekly","status":"confirmed","summary":"1:1 (moved)",
+               "start":{"dateTime":"2026-11-24T05:00:00Z"},"end":{"dateTime":"2026-11-24T05:30:00Z"}}
+            ]}
+            """#))
+        }
+        let client = makeClient(transport)
+        let first = try await client.events(calendarIDs: ["primary"], from: from, to: to)
+        let second = try await client.events(calendarIDs: ["primary"], from: from, to: to)
+        #expect(first.map(\.id) == ["primary/weekly_20261124T010000Z", "primary/weekly_20261124T030000Z"])
+        #expect(first.map(\.id) == second.map(\.id))
+        #expect(first.allSatisfy { $0.recurringEventID == "weekly" })
+    }
+
+    @Test("Composite IDs cannot collide through separators")
+    func compositeIDEscaping() {
+        #expect(GoogleCalendarEvent.makeID(calendarID: "a/b", eventID: "c") != GoogleCalendarEvent.makeID(calendarID: "a", eventID: "b/c"))
+        #expect(GoogleCalendarEvent.makeID(calendarID: "en.japanese#holiday@group.v.calendar.google.com", eventID: "x")
+                == "en.japanese%23holiday%40group.v.calendar.google.com/x")
     }
 }
