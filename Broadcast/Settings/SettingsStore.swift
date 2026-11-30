@@ -1,0 +1,144 @@
+import BroadcastCore
+import Foundation
+import Observation
+
+@MainActor
+@Observable
+final class SettingsStore {
+    enum Key {
+        static let alarmSettings = "alarmSettings"
+        static let plannerState = "alarmPlannerState"
+        static let watchedCalendarIDs = "watchedCalendarIDs"
+        static let volume = "alarmVolume"
+        static let hasCompletedOnboarding = "hasCompletedOnboarding"
+        static let cachedMeetings = "cachedMeetings"
+    }
+
+    static let volumeRange: ClosedRange<Float> = 0...1
+
+    @ObservationIgnored private let defaults: UserDefaults
+
+    private var storedAlarmSettings: AlarmSettings
+    private var storedPlannerState: AlarmPlannerState
+    private var storedWatchedCalendarIDs: Set<String>?
+    private var storedVolume: Float
+    private var storedHasCompletedOnboarding: Bool
+    private var storedCachedMeetings: [Meeting]
+
+    var alarmSettings: AlarmSettings {
+        get { storedAlarmSettings }
+        set {
+            guard newValue != storedAlarmSettings else { return }
+            storedAlarmSettings = newValue
+            store(newValue, forKey: Key.alarmSettings)
+        }
+    }
+
+    var plannerState: AlarmPlannerState {
+        get { storedPlannerState }
+        set {
+            guard newValue != storedPlannerState else { return }
+            storedPlannerState = newValue
+            store(newValue, forKey: Key.plannerState)
+        }
+    }
+
+    var watchedCalendarIDs: Set<String>? {
+        get { storedWatchedCalendarIDs }
+        set {
+            guard newValue != storedWatchedCalendarIDs else { return }
+            storedWatchedCalendarIDs = newValue
+            if let newValue {
+                defaults.set(newValue.sorted(), forKey: Key.watchedCalendarIDs)
+            } else {
+                defaults.removeObject(forKey: Key.watchedCalendarIDs)
+            }
+        }
+    }
+
+    var volume: Float {
+        get { storedVolume }
+        set {
+            let clamped = Self.clampedVolume(newValue)
+            guard clamped != storedVolume else { return }
+            storedVolume = clamped
+            defaults.set(clamped, forKey: Key.volume)
+        }
+    }
+
+    var hasCompletedOnboarding: Bool {
+        get { storedHasCompletedOnboarding }
+        set {
+            guard newValue != storedHasCompletedOnboarding else { return }
+            storedHasCompletedOnboarding = newValue
+            defaults.set(newValue, forKey: Key.hasCompletedOnboarding)
+        }
+    }
+
+    var cachedMeetings: [Meeting] {
+        get { storedCachedMeetings }
+        set {
+            guard newValue != storedCachedMeetings else { return }
+            storedCachedMeetings = newValue
+            store(newValue.map(StoredMeeting.init), forKey: Key.cachedMeetings)
+        }
+    }
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        storedAlarmSettings = Self.load(AlarmSettings.self, from: defaults, key: Key.alarmSettings) ?? AlarmSettings()
+        storedPlannerState = Self.load(AlarmPlannerState.self, from: defaults, key: Key.plannerState)
+            ?? AlarmPlannerState()
+        storedWatchedCalendarIDs = (defaults.array(forKey: Key.watchedCalendarIDs) as? [String]).map(Set.init)
+        storedVolume = Self.clampedVolume(defaults.object(forKey: Key.volume) as? Float ?? Self.volumeRange.upperBound)
+        storedHasCompletedOnboarding = defaults.bool(forKey: Key.hasCompletedOnboarding)
+        storedCachedMeetings = (Self.load([StoredMeeting].self, from: defaults, key: Key.cachedMeetings) ?? [])
+            .map(\.meeting)
+    }
+
+    private static func clampedVolume(_ value: Float) -> Float {
+        guard value.isFinite else { return volumeRange.upperBound }
+        return min(max(value, volumeRange.lowerBound), volumeRange.upperBound)
+    }
+
+    private static func load<Value: Decodable>(_ type: Value.Type, from defaults: UserDefaults, key: String) -> Value? {
+        guard let data = defaults.data(forKey: key) else { return nil }
+        return try? JSONDecoder().decode(type, from: data)
+    }
+
+    private func store(_ value: some Encodable, forKey key: String) {
+        guard let data = try? JSONEncoder().encode(value) else { return }
+        defaults.set(data, forKey: key)
+    }
+}
+
+struct StoredMeeting: Codable, Equatable {
+    var id: String
+    var title: String
+    var start: Date
+    var end: Date
+    var isAllDay: Bool
+    var isCancelled: Bool
+    var isDeclinedBySelf: Bool
+    var conferenceURL: URL?
+    var location: String?
+    var notes: String?
+
+    init(_ meeting: Meeting) {
+        id = meeting.id
+        title = meeting.title
+        start = meeting.start
+        end = meeting.end
+        isAllDay = meeting.isAllDay
+        isCancelled = meeting.isCancelled
+        isDeclinedBySelf = meeting.isDeclinedBySelf
+        conferenceURL = meeting.conferenceURL
+        location = meeting.location
+        notes = meeting.notes
+    }
+
+    var meeting: Meeting {
+        Meeting(id: id, title: title, start: start, end: end, isAllDay: isAllDay, isCancelled: isCancelled,
+                isDeclinedBySelf: isDeclinedBySelf, conferenceURL: conferenceURL, location: location, notes: notes)
+    }
+}

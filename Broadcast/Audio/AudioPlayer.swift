@@ -8,6 +8,7 @@ protocol AlarmAudio: AnyObject {
     var finalBeatOffset: TimeInterval { get }
     var isPlaying: Bool { get }
     var audiblePosition: TimeInterval { get }
+    var volume: Float { get set }
     @discardableResult func play(fromOffset offset: TimeInterval) -> Bool
     func stop()
 }
@@ -33,6 +34,7 @@ final class AudioPlayer: AlarmAudio {
 
     private var startOffset: TimeInterval = 0
     private var startedAt: ContinuousClock.Instant?
+    private var lastConfirmedRenderedPosition: TimeInterval?
     private var generation = 0
     private var cachedOutputLatency: TimeInterval = 0
     private var deviceListener: AudioObjectPropertyListenerBlock?
@@ -118,6 +120,7 @@ final class AudioPlayer: AlarmAudio {
         }
         startOffset = start
         startedAt = .now
+        lastConfirmedRenderedPosition = nil
         isPlaying = true
         return true
     }
@@ -139,12 +142,18 @@ final class AudioPlayer: AlarmAudio {
 
     var outputLatency: TimeInterval { cachedOutputLatency }
 
+    private func confirmedRenderedPosition() -> TimeInterval? {
+        guard let nodeTime = node.lastRenderTime, nodeTime.isSampleTimeValid,
+              let playerTime = node.playerTime(forNodeTime: nodeTime), playerTime.isSampleTimeValid,
+              playerTime.sampleTime >= 0
+        else { return nil }
+        let position = startOffset + Double(playerTime.sampleTime) / playerTime.sampleRate
+        lastConfirmedRenderedPosition = position
+        return position
+    }
+
     private var renderedPosition: TimeInterval {
-        if let nodeTime = node.lastRenderTime, nodeTime.isSampleTimeValid,
-           let playerTime = node.playerTime(forNodeTime: nodeTime), playerTime.isSampleTimeValid,
-           playerTime.sampleTime >= 0 {
-            return startOffset + Double(playerTime.sampleTime) / playerTime.sampleRate
-        }
+        if let confirmed = confirmedRenderedPosition() { return confirmed }
         if let startedAt {
             let elapsed = startedAt.duration(to: .now)
             return startOffset + Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
@@ -190,7 +199,10 @@ final class AudioPlayer: AlarmAudio {
     func handleOutputDeviceChange() {
         deviceChangePending = false
         let wasPlaying = isPlaying
-        let position = renderedPosition
+        let position = Self.resumePosition(
+            currentRendered: isPlaying ? confirmedRenderedPosition() : nil,
+            lastConfirmedRendered: lastConfirmedRenderedPosition,
+            startOffset: startOffset, outputLatency: cachedOutputLatency)
         generation += 1
         node.stop()
         engine.stop()
@@ -207,6 +219,12 @@ final class AudioPlayer: AlarmAudio {
         } else {
             refreshOutputLatency()
         }
+    }
+
+    nonisolated static func resumePosition(currentRendered: TimeInterval?, lastConfirmedRendered: TimeInterval?,
+                                           startOffset: TimeInterval, outputLatency: TimeInterval) -> TimeInterval {
+        guard let rendered = currentRendered ?? lastConfirmedRendered else { return startOffset }
+        return max(startOffset, rendered - max(0, outputLatency))
     }
 
     private func scheduleDeviceChangeHandling() {

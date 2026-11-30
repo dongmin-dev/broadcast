@@ -54,16 +54,3 @@ extension StatusItemDisplay.Flash {
         }
     }
 }
-
-extension StatusItemDisplay {
-    static func countdownText(title: String, remaining: TimeInterval) -> String {
-        let total = max(0, Int(remaining.rounded(.up)))
-        let minutes = total / 60
-        let seconds = total % 60
-        return "\(title) in \(minutes):\(String(format: "%02d", seconds))"
-    }
-
-    static func liveText(title: String) -> String {
-        "\(title) is live!"
-    }
-}

@@ -19,6 +19,19 @@ struct AudioPlayerOffsetTests {
         #expect(AudioPlayer.startTime(forOffset: offset, duration: duration) == expected)
     }
 
+    @Test(arguments: [
+        (50.4 as Double?, 50.3 as Double?, 0.25, 50.15),
+        (nil, 50.3, 0.3, 50.0),
+        (40.1, nil, 0.3, 40.0),
+        (nil, nil, 0.3, 40.0),
+    ])
+    func aDeviceChangeResumesFromWhatWasLastHeard(current: Double?, lastConfirmed: Double?, latency: Double,
+                                                   expected: Double) {
+        let position = AudioPlayer.resumePosition(currentRendered: current, lastConfirmedRendered: lastConfirmed,
+                                                  startOffset: 40, outputLatency: latency)
+        #expect(abs(position - expected) < 1e-9)
+    }
+
     @Test func alarmOffsetPutsTheBeatOnTheMeetingStart() {
         #expect(AudioPlayer.alarmOffset(secondsUntilStart: 90, finalBeatOffset: 90) == 0)
         #expect(AudioPlayer.alarmOffset(secondsUntilStart: 20, finalBeatOffset: 90) == 70)
@@ -64,6 +77,7 @@ final class FakeAlarmAudio: AlarmAudio {
     var finalBeatOffset: TimeInterval = 90.09
     var isPlaying = false
     var audiblePosition: TimeInterval = 0
+    var volume: Float = 1
     var plays: [TimeInterval] = []
     var stops = 0
 

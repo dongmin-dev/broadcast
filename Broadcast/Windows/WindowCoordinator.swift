@@ -54,7 +54,7 @@ final class WindowCoordinator: NSObject, NSWindowDelegate {
     init(
         application: ApplicationActivating = SystemApplicationActivator(),
         autosavePrefix: String = "broadcast",
-        makeWindow: @escaping WindowFactory = WindowCoordinator.makeDefaultWindow
+        makeWindow: @escaping WindowFactory
     ) {
         self.application = application
         self.autosavePrefix = autosavePrefix
@@ -131,16 +131,10 @@ final class WindowCoordinator: NSObject, NSWindowDelegate {
 
     static let fixedSizeStyleWithoutMinimizeOrZoom: NSWindow.StyleMask = [.titled, .closable]
 
-    static func makeDefaultWindow(for kind: AppWindow) -> NSWindow {
-        let hosting = NSHostingController(rootView: AnyView(EmptyView()))
+    static func makeWindow(for kind: AppWindow, content: some View) -> NSWindow {
+        let hosting = NSHostingController(rootView: content)
         hosting.sizingOptions = [.preferredContentSize]
         let window = NSWindow(contentViewController: hosting)
-        let close: @MainActor () -> Void = { [weak window] in window?.performClose(nil) }
-        hosting.rootView = switch kind {
-        case .onboarding: AnyView(OnboardingView(onFinish: close))
-        case .settings: AnyView(SettingsView())
-        case .about: AnyView(AboutView())
-        }
         window.title = kind.title
         window.styleMask = fixedSizeStyleWithoutMinimizeOrZoom
         if kind == .about {

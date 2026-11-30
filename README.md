@@ -1,7 +1,8 @@
 # Broadcast
 
-A macOS 27+ menu-bar app that plays a theme tune before Google Calendar meetings,
-timed so the music ends exactly when the meeting starts. Personal use for now.
+A macOS 27+ menu-bar app that plays a theme tune before your Google Calendar meetings,
+timed so that the tune's **final beat lands exactly on the meeting start**. The tune then
+rings out for about five seconds. Personal use for now.
 
 ## Requirements
 
@@ -14,9 +15,14 @@ timed so the music ends exactly when the meeting starts. Personal use for now.
 Broadcast.xcodeproj        Xcode project (file-system-synchronized groups: add files
                            under Broadcast/ or BroadcastTests/ without touching the project)
 Broadcast/                 App target sources and resources
-  App/                     Entry point, AppDelegate, main menu
+  App/                     Entry point, AppDelegate, AppController (wires everything),
+                           main menu, system events (wake, network, day, time zone)
+  Account/                 Google sign-in state (wraps GoogleCalendarKit.GoogleAuth)
+  Calendar/                Calendar sync, event-to-meeting mapping, calendar choice
+  Alarm/                   AlarmEngine: drives the status item and audio from AlarmPlanner
+  Settings/                Persisted settings (UserDefaults) and Open at Login
   StatusBar/               Status item display model, renderer (red flash), controller
-  Menu/                    Status menu model, state store (snooze/mute/master switch), menu
+  Menu/                    Status menu model and menu
   Windows/                 WindowCoordinator, Onboarding, Settings and About windows
   Audio/                   AudioPlayer (AVAudioEngine) and FinalBeatDetector
   Debug/                   Debug-only demo alarm
@@ -24,21 +30,30 @@ Broadcast/                 App target sources and resources
                            launch, about 1:30.09) lands on the meeting start
   AppIcon.icon             App icon (Icon Composer)
 BroadcastTests/            Unit tests (Swift Testing, hosted in the app)
+Packages/BroadcastCore     Meeting model, link detection, AlarmPlanner, AlarmSettings
+Packages/GoogleCalendarKit Google OAuth (loopback + PKCE) and Calendar API client
 Config/                    Base.xcconfig, Info.plist additions, secrets template
+docs/                      Google OAuth setup guide
 ```
 
-## Secrets
+## Google sign-in
 
-Google OAuth credentials live in `Config/Secrets.xcconfig`, which is git-ignored.
-The build works without it (values are empty).
+Follow [docs/google-oauth-setup.md](docs/google-oauth-setup.md) once to create a Desktop
+OAuth client, then put its values in `Config/Secrets.xcconfig` (git-ignored):
 
 ```sh
 cp Config/Secrets.example.xcconfig Config/Secrets.xcconfig
-# then set GOOGLE_CLIENT_ID (and GOOGLE_CLIENT_SECRET if needed)
+# then set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET
 ```
 
-The values are exposed to the app as the Info.plist keys `GoogleClientID` and
-`GoogleClientSecret`.
+The values reach the app as the Info.plist keys `GoogleClientID` and
+`GoogleClientSecret`. Without them the app still builds and launches: onboarding,
+Settings and the menu say Google sign-in is not set up and point at the guide, and the
+test alarm still works.
+
+The sandbox entitlements are `network.client` (Google APIs) and `network.server` (the
+loopback listener used only while signing in). Tokens go to the login Keychain, which
+needs no extra entitlement.
 
 ## Build and run
 
@@ -50,14 +65,43 @@ xcodebuild -project Broadcast.xcodeproj -scheme Broadcast \
   -destination 'platform=macOS' CODE_SIGN_IDENTITY=- build
 ```
 
-The app has no Dock icon and no window at launch; look for the broadcast symbol
-in the menu bar (slashed when alarms are off or muted for today). The menu
-currently shows stub meetings.
+The app lives in the menu bar (the broadcast symbol, slashed when alarms are off or
+muted for today). The onboarding window opens at first launch and whenever you are
+signed out: welcome, sign in with Google, choose calendars, play a test alarm, done.
+Settings (⌘,) has the account, calendars to watch, alarm volume, a test alarm and Open
+at Login. The Dock icon shows only while one of these windows is open.
 
-In Debug builds the menu has **Run Demo Alarm**: a 20-second countdown driven by
-the audio clock. The red background flashes slowly from 0:08 and faster from
-0:03 (steady red with Reduce Motion or Dim Flashing Lights), "Standup is live!"
-appears on the tune's final beat, and the tune plays on to its natural end.
+## How it works
+
+- **Sync.** Broadcast fetches the chosen calendars from the start of the local day to
+  midnight plus three hours, so an alarm whose countdown starts before midnight for a
+  meeting just after it is not missed. It refreshes every five minutes, on wake, when
+  the network comes back, at the day change, on a time-zone change and when the menu
+  opens (at most once a minute). When a fetch fails, the last good list stays in use
+  (it is also cached across launches) and the menu shows one quiet line: Offline, Can’t
+  Update Calendar, or Sign In to Google Calendar….
+- **Alarm.** `AlarmEngine` asks `AlarmPlanner` what to show and play, using the tune's
+  measured final beat and its length. While the tune plays, the countdown is read from
+  the audio clock, so “is live!” appears when the final beat is heard.
+  - idle: symbol only
+  - countdown: `Standup in 1:31` from the final-beat offset before the start; the red
+    background flashes slowly from 0:08 and faster from 0:03 (text stays steady;
+    steady red with Reduce Motion or Dim Flashing Lights)
+  - `Standup is live!` on the final beat, normal look, for 30 seconds while the tune
+    rings out
+  - back-to-back (another meeting still running): `Retro in 12 seconds...`, no sound,
+    no red
+  - snoozed meetings, muted for the rest of today, and alarms off produce nothing
+  - Stop Sound stops the tune only; the countdown carries on
+- **Menu.** The rest of today's meetings that have an online link, each with Join
+  Meeting and Snooze Alarm (per occurrence), plus Mute Alarms for the Rest of Today
+  (stored as an expiry at the next local midnight) and Turn Alarms Off/On.
+- **Persistence.** Alarm settings, the planner's per-meeting sound/silent decisions,
+  the calendar choice, volume, onboarding completion and the last meeting list are in
+  `UserDefaults`.
+
+In Debug builds the menu also has **Run Demo Alarm** (a 20-second countdown through
+the real engine) and **Show Onboarding**.
 
 ## Test
 
@@ -65,3 +109,6 @@ appears on the tune's final beat, and the tune plays on to its natural end.
 xcodebuild -project Broadcast.xcodeproj -scheme Broadcast \
   -destination 'platform=macOS' CODE_SIGN_IDENTITY=- test
 ```
+
+All tests run without Google credentials: sync, engine, onboarding and settings use fake
+calendar sources, sessions, clocks, timers and audio.

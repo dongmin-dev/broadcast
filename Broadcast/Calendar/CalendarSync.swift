@@ -1,0 +1,163 @@
+import BroadcastCore
+import Foundation
+import GoogleCalendarKit
+import Observation
+
+@MainActor
+@Observable
+final class CalendarSync {
+    nonisolated static let refreshInterval: TimeInterval = 5 * 60
+    nonisolated static let menuOpenThrottle: TimeInterval = 60
+
+    enum Reason: Equatable, Sendable {
+        case launch
+        case interval
+        case wake
+        case networkAvailable
+        case dayChanged
+        case timeZoneChanged
+        case menuOpened
+        case calendarsChanged
+        case signedIn
+    }
+
+    private(set) var meetings: [Meeting]
+    private(set) var lastSynced: Date?
+    private(set) var problem: SyncProblem?
+    private(set) var isSyncing = false
+
+    @ObservationIgnored private let source: (any CalendarSource)?
+    @ObservationIgnored private let settings: SettingsStore
+    @ObservationIgnored private let now: @MainActor () -> Date
+    @ObservationIgnored private let calendar: @MainActor () -> Calendar
+    @ObservationIgnored private var lastAttempt: Date?
+    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var running: Task<Void, Never>?
+    @ObservationIgnored private var rerunRequested = false
+    @ObservationIgnored private var periodic: Task<Void, Never>?
+
+    @ObservationIgnored var isActive = false {
+        didSet {
+            guard !isActive else { return }
+            generation += 1
+            setProblem(nil)
+        }
+    }
+    @ObservationIgnored var onMeetingsChange: (@MainActor ([Meeting]) -> Void)?
+    @ObservationIgnored var onProblemChange: (@MainActor (SyncProblem?) -> Void)?
+
+    init(
+        source: (any CalendarSource)?,
+        settings: SettingsStore,
+        now: @escaping @MainActor () -> Date = { Date.now },
+        calendar: @escaping @MainActor () -> Calendar = { Calendar.autoupdatingCurrent }
+    ) {
+        self.source = source
+        self.settings = settings
+        self.now = now
+        self.calendar = calendar
+        meetings = settings.cachedMeetings
+    }
+
+    isolated deinit {
+        periodic?.cancel()
+        running?.cancel()
+    }
+
+    nonisolated static func shouldRefresh(for reason: Reason, lastAttempt: Date?, now: Date) -> Bool {
+        guard let lastAttempt else { return true }
+        let elapsed = now.timeIntervalSince(lastAttempt)
+        switch reason {
+        case .menuOpened, .interval: return elapsed >= menuOpenThrottle
+        default: return true
+        }
+    }
+
+    @discardableResult
+    func requestRefresh(_ reason: Reason) -> Task<Void, Never>? {
+        guard isActive, let source else { return nil }
+        guard Self.shouldRefresh(for: reason, lastAttempt: lastAttempt, now: now()) else { return running }
+        if let running {
+            rerunRequested = true
+            return running
+        }
+        let task = Task { [weak self] in
+            guard let self else { return }
+            repeat {
+                self.rerunRequested = false
+                await self.sync(from: source)
+            } while self.rerunRequested && !Task.isCancelled
+            self.running = nil
+        }
+        running = task
+        return task
+    }
+
+    func startPeriodicRefresh() {
+        periodic?.cancel()
+        periodic = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(Self.refreshInterval))
+                guard !Task.isCancelled else { return }
+                self?.requestRefresh(.interval)
+            }
+        }
+    }
+
+    func clear() {
+        generation += 1
+        lastSynced = nil
+        lastAttempt = nil
+        setProblem(nil)
+        replaceMeetings([])
+    }
+
+    private func sync(from source: any CalendarSource) async {
+        let startedAt = now()
+        lastAttempt = startedAt
+        let generation = self.generation
+        isSyncing = true
+        defer { isSyncing = false }
+        let window = SyncWindow(now: startedAt, calendar: calendar())
+        do {
+            let events = try await fetchEvents(from: source, in: window, retriesLeft: 1)
+            guard generation == self.generation, isActive else { return }
+            lastSynced = startedAt
+            setProblem(nil)
+            replaceMeetings(MeetingMapping.meetings(from: events))
+        } catch {
+            guard generation == self.generation, isActive, GoogleErrorText.shouldShow(error) else { return }
+            setProblem(SyncProblem(error))
+        }
+    }
+
+    private func fetchEvents(from source: any CalendarSource, in window: SyncWindow,
+                             retriesLeft: Int) async throws -> [GoogleCalendarEvent] {
+        let chosen = settings.watchedCalendarIDs
+        var ids = chosen ?? []
+        if chosen == nil { ids = CalendarSelection.defaultIDs(in: try await source.calendars()) }
+        do {
+            return try await source.events(in: ids, from: window.start, to: window.end)
+        } catch GoogleCalendarError.sessionChanged where retriesLeft > 0 {
+            return try await fetchEvents(from: source, in: window, retriesLeft: retriesLeft - 1)
+        } catch GoogleCalendarError.notFound where retriesLeft > 0 && chosen != nil {
+            let existing = Set(try await source.calendars().map(\.id))
+            let stillExisting = ids.intersection(existing)
+            settings.watchedCalendarIDs = stillExisting.isEmpty ? nil : stillExisting
+            return try await fetchEvents(from: source, in: window, retriesLeft: retriesLeft - 1)
+        }
+    }
+
+    private func replaceMeetings(_ new: [Meeting]) {
+        settings.cachedMeetings = new
+        guard new != meetings else { return }
+        meetings = new
+        onMeetingsChange?(new)
+    }
+
+    private func setProblem(_ new: SyncProblem?) {
+        guard new != problem else { return }
+        problem = new
+        onProblemChange?(new)
+    }
+}

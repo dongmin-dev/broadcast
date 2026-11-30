@@ -1,3 +1,4 @@
+import BroadcastCore
 import Foundation
 
 struct StatusMenuModel: Equatable, Sendable {
@@ -5,45 +6,67 @@ struct StatusMenuModel: Equatable, Sendable {
         var id: String
         var title: String
         var start: Date
+        var link: URL?
         var isSnoozed: Bool = false
+        var isLive: Bool = false
+    }
+
+    enum Notice: Equatable, Sendable {
+        case notConfigured
+        case signedOut
+        case offline(lastSynced: Date?)
+        case syncFailed(String)
     }
 
     var meetings: [Meeting] = []
+    var notice: Notice?
     var alarmsEnabled: Bool = true
     var mutedForToday: Bool = false
     var isPlaying: Bool = false
 
-    var indicator: StatusItemDisplay.Indicator {
-        if !alarmsEnabled { return .alarmsOff }
-        if mutedForToday { return .mutedToday }
-        return .normal
+    var showsMeetings: Bool {
+        switch notice {
+        case .notConfigured, .signedOut: !meetings.isEmpty
+        default: true
+        }
     }
 }
 
 extension StatusMenuModel.Meeting {
+    init(_ today: TodayMeeting) {
+        self.init(id: today.id, title: today.meeting.title, start: today.meeting.start,
+                  link: today.meeting.meetingLink, isSnoozed: today.isSnoozed, isLive: today.isLive)
+    }
+
     func timeText(locale: Locale = .autoupdatingCurrent, timeZone: TimeZone = .autoupdatingCurrent) -> String {
-        var style = Date.FormatStyle(date: .omitted, time: .shortened)
-        style.locale = locale
-        style.timeZone = timeZone
-        return start.formatted(style)
+        StatusMenuModel.timeText(start, locale: locale, timeZone: timeZone)
     }
 
     func menuTitle(locale: Locale = .autoupdatingCurrent, timeZone: TimeZone = .autoupdatingCurrent) -> String {
-        "\(timeText(locale: locale, timeZone: timeZone))  \(title)"
+        "\(timeText(locale: locale, timeZone: timeZone))  \(AlarmPlanner.displayTitle(title))"
     }
 }
 
-enum StubMeetings {
-    static func rest(ofDayAfter now: Date, calendar: Calendar = .autoupdatingCurrent) -> [StatusMenuModel.Meeting] {
-        let candidates: [(String, String, TimeInterval)] = [
-            ("stub-standup", "Standup", 25 * 60),
-            ("stub-design", "Design Review", 2 * 3600),
-            ("stub-planning", "Sprint Planning", 4 * 3600 + 30 * 60),
-        ]
-        return candidates.compactMap { id, title, offset in
-            let start = now.addingTimeInterval(offset)
-            guard calendar.isDate(start, inSameDayAs: now) else { return nil }
-            return StatusMenuModel.Meeting(id: id, title: title, start: start)
+extension StatusMenuModel {
+    static func timeText(_ date: Date, locale: Locale, timeZone: TimeZone) -> String {
+        var style = Date.FormatStyle(date: .omitted, time: .shortened)
+        style.locale = locale
+        style.timeZone = timeZone
+        return date.formatted(style)
+    }
+
+    static func notice(account: AccountModel.Status, problem: SyncProblem?, lastSynced: Date?) -> Notice? {
+        switch account {
+        case .notConfigured: return .notConfigured
+        case .signedOut: return .signedOut
+        case .signingIn: return nil
+        case .signedIn:
+            switch problem {
+            case nil: return nil
+            case .offline: return .offline(lastSynced: lastSynced)
+            case .signInRequired: return .signedOut
+            case .failed(let message): return .syncFailed(message)
+            }
         }
     }
 }
