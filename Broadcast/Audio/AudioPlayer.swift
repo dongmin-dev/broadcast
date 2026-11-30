@@ -2,32 +2,16 @@ import AVFoundation
 import CoreAudio
 import OSLog
 
-/// What alarms need from the audio service; `AudioPlayer` is the real one,
-/// tests use a fake.
 @MainActor
 protocol AlarmAudio: AnyObject {
-    /// Length of the sound in seconds, read from the file.
     var duration: TimeInterval { get }
-    /// Position of the tune's final beat, measured from the audio. This is the
-    /// alarm lead time: the meeting starts on this beat.
     var finalBeatOffset: TimeInterval { get }
     var isPlaying: Bool { get }
-    /// Position in the sound that is audible right now (output latency included).
-    var currentTime: TimeInterval { get }
+    var audiblePosition: TimeInterval { get }
     @discardableResult func play(fromOffset offset: TimeInterval) -> Bool
     func stop()
 }
 
-/// Plays the bundled theme tune through `AVAudioEngine`.
-///
-/// Alarm timing: for a meeting starting in `t` seconds (`t <= finalBeatOffset`)
-/// call `play(fromOffset: finalBeatOffset - t)`; the final beat then lands on
-/// the meeting start and the tune plays on to its natural end.
-///
-/// `currentTime` is the *audible* position: rendered position minus the output
-/// device's latency (large on Bluetooth), so UI scheduled from it stays in sync
-/// with what people hear. When the default output device changes, playback
-/// moves to the new device and continues from the same position.
 @MainActor
 final class AudioPlayer: AlarmAudio {
     enum LoadError: Error {
@@ -57,7 +41,6 @@ final class AudioPlayer: AlarmAudio {
 
     private(set) var isPlaying = false
 
-    /// Playback volume, 0...1. Kept across output-device changes.
     var volume: Float = 1 {
         didSet { node.volume = volume }
     }
@@ -68,8 +51,8 @@ final class AudioPlayer: AlarmAudio {
         self.file = file
         sampleRate = file.processingFormat.sampleRate
         duration = Double(file.length) / sampleRate
-        // Fall back to the end of the file (old behaviour) if no beat is found.
-        finalBeatOffset = (try? FinalBeatDetector.finalBeat(in: url)).flatMap { $0 } ?? duration
+        let endOfFile = duration
+        finalBeatOffset = (try? FinalBeatDetector.finalBeat(in: url)).flatMap { $0 } ?? endOfFile
 
         engine.attach(node)
         try engine.connectNode(node, to: engine.mainMixerNode, format: file.processingFormat)
@@ -77,7 +60,6 @@ final class AudioPlayer: AlarmAudio {
         startObservingOutputDevice()
     }
 
-    /// Loads `sound.mp3` from `bundle` (the app bundle by default).
     convenience init(bundle: Bundle = .main) throws {
         guard let url = bundle.url(
             forResource: Self.bundledResourceName,
@@ -94,24 +76,17 @@ final class AudioPlayer: AlarmAudio {
         engine.stop()
     }
 
-    /// Where playback should start for a requested offset, or `nil` when
-    /// nothing would be left to play. Negative offsets start at the beginning.
     nonisolated static func startTime(forOffset offset: TimeInterval, duration: TimeInterval) -> TimeInterval? {
         guard offset.isFinite, duration > 0 else { return nil }
         let clamped = max(0, offset)
         return clamped < duration ? clamped : nil
     }
 
-    /// Offset to start playing at for a meeting `secondsUntilStart` away, so the
-    /// final beat lands on the start. `nil` if the meeting is too far away.
     nonisolated static func alarmOffset(secondsUntilStart: TimeInterval, finalBeatOffset: TimeInterval) -> TimeInterval? {
         guard secondsUntilStart.isFinite, secondsUntilStart <= finalBeatOffset else { return nil }
         return finalBeatOffset - secondsUntilStart
     }
 
-    /// Starts playing `offset` seconds into the sound (restarting if already
-    /// playing) and lets it run to the end. Returns `false` and does nothing
-    /// when `offset` is at or past the end, or the output cannot start.
     @discardableResult
     func play(fromOffset offset: TimeInterval = 0) -> Bool {
         guard let start = Self.startTime(forOffset: offset, duration: duration) else { return false }
@@ -162,12 +137,8 @@ final class AudioPlayer: AlarmAudio {
         engine.pause()
     }
 
-    // MARK: - Clock
-
-    /// Seconds of audio between what has been rendered and what is audible.
     var outputLatency: TimeInterval { cachedOutputLatency }
 
-    /// Position the player has rendered up to (ignores output latency).
     private var renderedPosition: TimeInterval {
         if let nodeTime = node.lastRenderTime, nodeTime.isSampleTimeValid,
            let playerTime = node.playerTime(forNodeTime: nodeTime), playerTime.isSampleTimeValid,
@@ -181,20 +152,18 @@ final class AudioPlayer: AlarmAudio {
         return startOffset
     }
 
-    /// Audible position in seconds; 0 when stopped.
-    var currentTime: TimeInterval {
+    var audiblePosition: TimeInterval {
         guard isPlaying else { return 0 }
         return min(duration, max(0, renderedPosition - outputLatency))
     }
 
     private func refreshOutputLatency() {
         let ioLatency = engine.outputNode.presentationLatency
-        cachedOutputLatency = max(0, ioLatency) + Self.defaultOutputDeviceExtraLatency()
+        cachedOutputLatency = max(0, ioLatency) + Self.defaultOutputSafetyOffsetAndBufferLatency()
     }
 
-    /// Safety offset and IO buffer of the default output device, in seconds.
-    /// (`presentationLatency` covers device and stream latency only.)
-    private static func defaultOutputDeviceExtraLatency() -> TimeInterval {
+    // AVAudioIONode.presentationLatency excludes the device safety offset and IO buffer.
+    private static func defaultOutputSafetyOffsetAndBufferLatency() -> TimeInterval {
         var device = AudioObjectID(kAudioObjectUnknown)
         var size = UInt32(MemoryLayout<AudioObjectID>.size)
         var address = defaultOutputAddress
@@ -218,10 +187,6 @@ final class AudioPlayer: AlarmAudio {
         return Double(frames) / rate
     }
 
-    // MARK: - Output device changes
-
-    /// Rebuilds the output so it renders to the current default device,
-    /// resuming from the same position if it was playing.
     func handleOutputDeviceChange() {
         deviceChangePending = false
         let wasPlaying = isPlaying

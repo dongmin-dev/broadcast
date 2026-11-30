@@ -116,7 +116,8 @@ struct StatusMenuTests {
         #expect(store.model.indicator == .mutedToday)
         now = date(23, 59)
         #expect(store.mutedForToday)
-        now = date(23, 59).addingTimeInterval(120)  // next day
+        let firstMinutesOfNextDay = date(23, 59).addingTimeInterval(120)
+        now = firstMinutesOfNextDay
         #expect(!store.mutedForToday)
         #expect(store.model.meetings.isEmpty)
 

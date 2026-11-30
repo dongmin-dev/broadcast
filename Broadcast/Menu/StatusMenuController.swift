@@ -1,26 +1,8 @@
 import AppKit
 
-/// Builds the menu shown when the status item is clicked from a
-/// `StatusMenuModel`.
-///
-/// Structure (macOS HIG, menus and menu bar extras):
-///
-///     Stop Sound                         (only while playing)
-///     ─────
-///     Today                              (section header)
-///     9:30 AM  Standup               ▸   Snooze Alarm ✓
-///     ─────
-///     Mute Alarms for the Rest of Today  ✓
-///     Turn Alarms Off / Turn Alarms On
-///     ─────
-///     Run Demo Alarm, Show Onboarding    (Debug builds only)
-///     ─────
-///     Settings…                          ⌘,
-///     Quit Broadcast                     ⌘Q
 @MainActor
 final class StatusMenuController: NSObject, NSMenuDelegate {
     struct Actions {
-        /// Called when the menu is about to open, to refresh the model.
         var willOpen: @MainActor () -> Void = {}
         var stopSound: @MainActor () -> Void = {}
         var toggleSnooze: @MainActor (_ meetingID: String) -> Void = { _ in }
@@ -133,8 +115,6 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         item.target = self
         return item
     }
-
-    // MARK: Actions (internal so tests can trigger them)
 
     @objc func stopSound() { actions.stopSound() }
     @objc func toggleSnooze(_ sender: NSMenuItem) {

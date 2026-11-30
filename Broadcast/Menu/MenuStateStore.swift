@@ -1,10 +1,5 @@
 import Foundation
 
-/// Holds the menu's state, applies the user's toggles and publishes a new
-/// `StatusMenuModel` whenever something changes.
-///
-/// Persisted: the master switch (`alarmsEnabled`) and the day alarms were
-/// muted for (`alarmsMutedDay`). Snoozes are in memory and keyed by meeting id.
 @MainActor
 final class MenuStateStore {
     static let alarmsEnabledKey = "alarmsEnabled"
@@ -17,7 +12,6 @@ final class MenuStateStore {
     private var snoozedIDs: Set<String> = []
     private var isPlaying = false
 
-    /// Called with the new model after every change.
     var onChange: (@MainActor (StatusMenuModel) -> Void)?
 
     init(defaults: UserDefaults = .standard, calendar: Calendar = .autoupdatingCurrent,
@@ -33,7 +27,6 @@ final class MenuStateStore {
         set { defaults.set(newValue, forKey: Self.alarmsEnabledKey); publish() }
     }
 
-    /// True until the end of the day on which it was turned on.
     var mutedForToday: Bool {
         get {
             guard let day = defaults.object(forKey: Self.mutedDayKey) as? Date else { return false }
@@ -81,7 +74,6 @@ final class MenuStateStore {
             meetings: upcoming, alarmsEnabled: alarmsEnabled, mutedForToday: mutedForToday, isPlaying: isPlaying)
     }
 
-    /// Re-publishes, e.g. when the menu opens or the day changes.
     func publish() {
         onChange?(model)
     }

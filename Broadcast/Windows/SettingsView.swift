@@ -1,7 +1,5 @@
 import SwiftUI
 
-/// Placeholder settings pane built from standard grouped-form controls; a
-/// later task fills in real settings (calendar account, calendars, volume…).
 struct SettingsView: View {
     var body: some View {
         Form {

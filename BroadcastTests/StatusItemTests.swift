@@ -14,19 +14,20 @@ struct StatusItemTests {
     }
 
     @Test func fastBlinksClearlyFasterButUnderThreeFlashesPerSecond() throws {
-        #expect(StatusItemDisplay.Flash.none.halfPeriod == nil)
-        let slow = try #require(StatusItemDisplay.Flash.slow.halfPeriod)
-        let fast = try #require(StatusItemDisplay.Flash.fast.halfPeriod)
+        #expect(StatusItemDisplay.Flash.none.redToggleInterval == nil)
+        let slow = try #require(StatusItemDisplay.Flash.slow.redToggleInterval)
+        let fast = try #require(StatusItemDisplay.Flash.fast.redToggleInterval)
         #expect(slow == .milliseconds(500))
         #expect(fast * 2 <= slow)
-        #expect(fast * 2 > .milliseconds(333))  // < 3 full flashes per second
+        let wcagShortestFlashPeriod = Duration.milliseconds(333)
+        #expect(fast * 2 > wcagShortestFlashPeriod)
     }
 
     @Test func blinkPlanRespectsReducedFlashing() {
         #expect(BlinkPlan.plan(for: .none, prefersSteady: false) == .off)
         #expect(BlinkPlan.plan(for: .none, prefersSteady: true) == .off)
-        #expect(BlinkPlan.plan(for: .slow, prefersSteady: false) == .blink(halfPeriod: .milliseconds(500)))
-        #expect(BlinkPlan.plan(for: .fast, prefersSteady: false) == .blink(halfPeriod: .milliseconds(200)))
+        #expect(BlinkPlan.plan(for: .slow, prefersSteady: false) == .blink(redToggleInterval: .milliseconds(500)))
+        #expect(BlinkPlan.plan(for: .fast, prefersSteady: false) == .blink(redToggleInterval: .milliseconds(200)))
         #expect(BlinkPlan.plan(for: .slow, prefersSteady: true) == .steadyRed)
         #expect(BlinkPlan.plan(for: .fast, prefersSteady: true) == .steadyRed)
     }
@@ -57,8 +58,6 @@ struct StatusItemTests {
         #expect(redOn.size == redOff.size)
     }
 
-    /// Text and symbol are drawn in both blink phases: the off phase has the
-    /// same ink as the normal look, the on phase has white ink on red.
     @Test func contentStaysVisibleInBothPhases() throws {
         let flashing = StatusItemDisplay(text: "Standup in 0:08", flash: .fast)
         let off = try bitmap(StatusItemRenderer.image(for: flashing, redOn: false, height: 22))
@@ -95,15 +94,17 @@ struct StatusItemTests {
         #expect(DemoAlarm.display(remaining: 4) == StatusItemDisplay(text: "Standup in 0:04", flash: .slow))
         #expect(DemoAlarm.display(remaining: 3) == StatusItemDisplay(text: "Standup in 0:03", flash: .fast))
         #expect(DemoAlarm.display(remaining: 0.01) == StatusItemDisplay(text: "Standup in 0:01", flash: .fast))
-        // Live: normal look, no red.
+    }
+
+    @Test func liveTextUsesTheNormalLookWithoutRed() {
         #expect(DemoAlarm.display(remaining: 0) == StatusItemDisplay(text: "Standup is live!", flash: .none))
         #expect(DemoAlarm.display(remaining: -2) == StatusItemDisplay(text: "Standup is live!", flash: .none))
     }
 
     @Test func demoTicksLandOnSecondBoundaries() {
         #expect(abs(DemoAlarm.nextTick(remaining: 7.05) - 0.052) < 0.0001)
-        #expect(DemoAlarm.nextTick(remaining: 7.5) == DemoAlarm.maxTick)
-        #expect(DemoAlarm.nextTick(remaining: 7.0) == DemoAlarm.maxTick)
+        #expect(DemoAlarm.nextTick(remaining: 7.5) == DemoAlarm.maxClockReadInterval)
+        #expect(DemoAlarm.nextTick(remaining: 7.0) == DemoAlarm.maxClockReadInterval)
     }
 
     @Test func demoIsScheduledFromTheAudioClock() {
@@ -111,19 +112,20 @@ struct StatusItemTests {
         var shown: [StatusItemDisplay] = []
         let demo = DemoAlarm(audio: audio) { shown.append($0) }
         demo.start()
-        #expect(audio.plays == [audio.finalBeatOffset - 20])
+        #expect(audio.plays == [DemoAlarm.playbackStart(finalBeatOffset: audio.finalBeatOffset)])
+        #expect(DemoAlarm.playbackStart(finalBeatOffset: 90) == 70)
 
-        // Bluetooth-style lag: the audible position is behind wall-clock time.
-        audio.currentTime = audio.finalBeatOffset - 5.5
-        #expect(abs(demo.remaining() - 5.5) < 0.0001)
-        audio.currentTime = audio.finalBeatOffset
-        #expect(demo.remaining() == 0)
-        #expect(DemoAlarm.display(remaining: demo.remaining()).text == "Standup is live!")
+        let lagBehindWallClock = 5.5
+        audio.audiblePosition = audio.finalBeatOffset - lagBehindWallClock
+        #expect(abs(demo.secondsUntilFinalBeat() - lagBehindWallClock) < 0.0001)
+        audio.audiblePosition = audio.finalBeatOffset
+        #expect(demo.secondsUntilFinalBeat() == 0)
+        #expect(DemoAlarm.display(remaining: demo.secondsUntilFinalBeat()).text == "Standup is live!")
 
-        // After the tune ends the countdown continues on the wall clock.
-        audio.isPlaying = false
-        #expect(demo.remaining() <= 0)
-        #expect(demo.remaining() > -0.5)
+        let tuneEndedNaturally = false
+        audio.isPlaying = tuneEndedNaturally
+        #expect(demo.secondsUntilFinalBeat() <= 0)
+        #expect(demo.secondsUntilFinalBeat() > -0.5)
 
         demo.stop()
         #expect(audio.stops == 1)

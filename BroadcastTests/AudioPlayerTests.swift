@@ -29,7 +29,6 @@ struct AudioPlayerOffsetTests {
 
 @Suite("Final beat detection")
 struct FinalBeatDetectorTests {
-    /// Decaying noise bursts at the given times, then silence.
     static func hits(at times: [Double], amplitude: [Float], sampleRate: Double, length: Double) -> [Float] {
         var samples = [Float](repeating: 0, count: Int(length * sampleRate))
         var seed: UInt64 = 42
@@ -46,11 +45,12 @@ struct FinalBeatDetectorTests {
 
     @Test func findsTheLastStrongHit() throws {
         let sr = 48_000.0
-        let samples = Self.hits(at: [0.5, 1.0, 1.5, 2.0, 2.6], amplitude: [0.8, 0.8, 0.8, 0.8, 0.05],
+        let lastStrongHit = 2.0
+        let weakTrailingHit = 2.6
+        let samples = Self.hits(at: [0.5, 1.0, 1.5, lastStrongHit, weakTrailingHit], amplitude: [0.8, 0.8, 0.8, 0.8, 0.05],
                                 sampleRate: sr, length: 4)
         let beat = try #require(FinalBeatDetector.finalBeat(samples: samples, sampleRate: sr))
-        // The weak hit at 2.6 s is below the threshold; the last strong one is at 2.0 s.
-        #expect(abs(beat - 2.0) < 0.02)
+        #expect(abs(beat - lastStrongHit) < 0.02)
     }
 
     @Test func silenceHasNoBeat() {
@@ -63,14 +63,14 @@ final class FakeAlarmAudio: AlarmAudio {
     var duration: TimeInterval = 95.03
     var finalBeatOffset: TimeInterval = 90.09
     var isPlaying = false
-    var currentTime: TimeInterval = 0
+    var audiblePosition: TimeInterval = 0
     var plays: [TimeInterval] = []
     var stops = 0
 
     func play(fromOffset offset: TimeInterval) -> Bool {
         plays.append(offset)
         isPlaying = true
-        currentTime = offset
+        audiblePosition = offset
         return true
     }
 
@@ -95,10 +95,9 @@ struct AudioPlayerBundledTests {
         #expect(player.duration < 95.2)
     }
 
-    /// Measured offline at 90.09 s (spectral flux, see .kitchen/notes.md);
-    /// the app measures it again from the file at load time.
     @Test func finalBeatIsMeasuredFromTheAudio() {
-        #expect(abs(player.finalBeatOffset - 90.09) < 0.05)
+        let measuredOfflineFinalBeat = 90.09
+        #expect(abs(player.finalBeatOffset - measuredOfflineFinalBeat) < 0.05)
         #expect(player.finalBeatOffset < player.duration)
     }
 
@@ -106,14 +105,14 @@ struct AudioPlayerBundledTests {
         #expect(player.play(fromOffset: player.finalBeatOffset - 20))
         #expect(player.isPlaying)
         try await Task.sleep(for: .milliseconds(300))
-        let expected = player.finalBeatOffset - 20 + 0.3
-        // Audible position trails the rendered one by the output latency.
-        #expect(abs(player.currentTime - expected) < 0.5)
+        let renderedPosition = player.finalBeatOffset - 20 + 0.3
+        let toleranceIncludingOutputLatency = 0.5
+        #expect(abs(player.audiblePosition - renderedPosition) < toleranceIncludingOutputLatency)
         #expect(player.outputLatency >= 0)
 
         player.stop()
         #expect(!player.isPlaying)
-        #expect(player.currentTime == 0)
+        #expect(player.audiblePosition == 0)
     }
 
     @Test func playsToTheNaturalEnd() async throws {
@@ -131,7 +130,7 @@ struct AudioPlayerBundledTests {
         player.play(fromOffset: 50)
         player.handleOutputDeviceChange()
         #expect(player.isPlaying)
-        #expect(abs(player.currentTime - 50) < 0.5)
+        #expect(abs(player.audiblePosition - 50) < 0.5)
         player.stop()
 
         player.handleOutputDeviceChange()

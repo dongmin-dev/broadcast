@@ -1,16 +1,12 @@
 import AppKit
 
-/// The main menu shown while a window is open and the app is a regular app.
-/// Follows the HIG's standard App, File, Edit and Window menus with their
-/// standard shortcuts (⌘, ⌘H ⌥⌘H ⌘Q ⌘W ⌘M and text editing).
 @MainActor
 enum MainMenu {
     static func make() -> NSMenu {
         let main = NSMenu()
 
         let app = NSMenu(title: "Broadcast")
-        // A tracked window rather than the standard About panel, so the Dock
-        // icon stays while it is open.
+        // AppKit gives no way to observe the standard About panel closing.
         app.addItem(withTitle: "About Broadcast", action: #selector(AppDelegate.showAboutWindow(_:)), keyEquivalent: "")
         app.addItem(.separator())
         app.addItem(withTitle: "Settings…", action: #selector(AppDelegate.showSettingsWindow(_:)), keyEquivalent: ",")

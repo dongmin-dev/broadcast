@@ -1,8 +1,5 @@
 import AppKit
 
-/// Draws the whole status item (symbol, optional text, optional red
-/// background) into one image, so the item's width is fixed for a given text
-/// and blinking only changes pixels, never layout.
 enum StatusItemRenderer {
     static let symbolName = "dot.radiowaves.left.and.right"
     static let horizontalPadding: CGFloat = 5
@@ -10,7 +7,6 @@ enum StatusItemRenderer {
     static let cornerRadius: CGFloat = 4
     static let verticalInset: CGFloat = 2
 
-    /// Menu-bar font with fixed-width digits so a ticking countdown never jitters.
     static func font() -> NSFont {
         let size = NSFont.menuBarFont(ofSize: 0).pointSize
         return NSFont.monospacedDigitSystemFont(ofSize: size, weight: .regular)
@@ -27,8 +23,6 @@ enum StatusItemRenderer {
         (text as NSString).size(withAttributes: [.font: font()])
     }
 
-    /// The size the image will have for `text`; identical for every flash
-    /// state, blink phase and indicator, and for strings that differ only in digits.
     static func size(for text: String?, height: CGFloat) -> CGSize {
         let symbolWidth = symbolImage(color: .black)?.size.width ?? height
         var width = horizontalPadding * 2 + symbolWidth
@@ -38,12 +32,6 @@ enum StatusItemRenderer {
         return CGSize(width: ceil(width), height: height)
     }
 
-    /// - Parameters:
-    ///   - redOn: whether the red background is lit in this blink phase.
-    ///     Ignored when `display.flash == .none`. Symbol and text are always drawn.
-    /// - Returns: a template image (the system tints it for light, dark and
-    ///   increased-contrast menu bars) unless the red background is lit, in
-    ///   which case a full-colour image with white content on system red.
     static func image(for display: StatusItemDisplay, redOn: Bool = true, height: CGFloat) -> NSImage {
         let text = display.text
         let red = display.flash != .none && redOn
@@ -86,26 +74,29 @@ enum StatusItemRenderer {
         return image
     }
 
-    /// Draws the symbol with an SF-Symbols-style slash: a diagonal stroke with
-    /// a cleared gap around it. The symbol has no `.slash` variant.
+    // SF Symbols has no dot.radiowaves.left.and.right.slash.
     private static func drawSlashed(_ symbol: NSImage, in rect: CGRect, color: NSColor) {
         guard let context = NSGraphicsContext.current else { return }
-        // Draw in its own transparency layer so the clearing gap does not cut
-        // through the red background.
-        context.cgContext.beginTransparencyLayer(auxiliaryInfo: nil)
-        symbol.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 0.85)
-        let inset = rect.insetBy(dx: rect.width * 0.08, dy: 0)
-        let slash = NSBezierPath()
-        slash.move(to: CGPoint(x: inset.minX, y: inset.maxY))
-        slash.line(to: CGPoint(x: inset.maxX, y: inset.minY))
-        slash.lineCapStyle = .round
-        context.compositingOperation = .clear
-        slash.lineWidth = 3.5
-        slash.stroke()
-        context.compositingOperation = .sourceOver
-        color.setStroke()
-        slash.lineWidth = 1.5
-        slash.stroke()
-        context.cgContext.endTransparencyLayer()
+        drawWithoutAffectingBackground(context.cgContext) {
+            symbol.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 0.85)
+            let inset = rect.insetBy(dx: rect.width * 0.08, dy: 0)
+            let slash = NSBezierPath()
+            slash.move(to: CGPoint(x: inset.minX, y: inset.maxY))
+            slash.line(to: CGPoint(x: inset.maxX, y: inset.minY))
+            slash.lineCapStyle = .round
+            context.compositingOperation = .clear
+            slash.lineWidth = 3.5
+            slash.stroke()
+            context.compositingOperation = .sourceOver
+            color.setStroke()
+            slash.lineWidth = 1.5
+            slash.stroke()
+        }
+    }
+
+    private static func drawWithoutAffectingBackground(_ context: CGContext, _ draw: () -> Void) {
+        context.beginTransparencyLayer(auxiliaryInfo: nil)
+        draw()
+        context.endTransparencyLayer()
     }
 }

@@ -125,6 +125,8 @@ struct WindowCoordinatorTests {
             let window = WindowCoordinator.makeDefaultWindow(for: kind)
             #expect(window.title == kind.title)
             #expect(window.contentViewController != nil)
+            #expect(!window.styleMask.contains(.miniaturizable))
+            #expect(!window.styleMask.contains(.resizable))
         }
     }
 }

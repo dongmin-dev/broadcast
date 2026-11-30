@@ -1,8 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// Content of the About window. A tracked window (instead of the standard
-/// About panel) so the Dock icon stays while it is open.
 struct AboutView: View {
     var bundle: Bundle = .main
 

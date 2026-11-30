@@ -1,22 +1,17 @@
 import AppKit
 import MediaAccessibility
 
-/// How the red background behaves for a given flash setting.
 enum BlinkPlan: Equatable {
-    /// Normal look.
     case off
-    /// Red stays lit (Reduce Motion or Dim Flashing Lights is on).
     case steadyRed
-    /// Red switches on and off every `halfPeriod`.
-    case blink(halfPeriod: Duration)
+    case blink(redToggleInterval: Duration)
 
     static func plan(for flash: StatusItemDisplay.Flash, prefersSteady: Bool) -> BlinkPlan {
-        guard let halfPeriod = flash.halfPeriod else { return .off }
-        return prefersSteady ? .steadyRed : .blink(halfPeriod: halfPeriod)
+        guard let redToggleInterval = flash.redToggleInterval else { return .off }
+        return prefersSteady ? .steadyRed : .blink(redToggleInterval: redToggleInterval)
     }
 }
 
-/// Reads the system settings that ask apps not to flash.
 @MainActor
 enum FlashAccessibility {
     static var prefersSteady: Bool {
@@ -24,9 +19,7 @@ enum FlashAccessibility {
     }
 }
 
-/// Owns the `NSStatusItem` and renders a `StatusItemDisplay` into it.
-/// `MenuBarExtra` cannot draw a background behind its label, so this uses
-/// AppKit directly.
+// MenuBarExtra cannot draw a background behind its label, so this uses NSStatusItem.
 @MainActor
 final class StatusItemController {
     private let statusItem: NSStatusItem
@@ -35,7 +28,6 @@ final class StatusItemController {
     private var observers: [NSObjectProtocol] = []
     private let prefersSteady: @MainActor () -> Bool
 
-    /// Assigning a new value re-renders immediately and (re)starts blinking.
     var display: StatusItemDisplay = .idle {
         didSet {
             guard display != oldValue else { return }
@@ -87,11 +79,11 @@ final class StatusItemController {
         blinkTask?.cancel()
         blinkTask = nil
         redOn = true
-        guard case .blink(let halfPeriod) = BlinkPlan.plan(for: display.flash, prefersSteady: prefersSteady())
+        guard case .blink(let redToggleInterval) = BlinkPlan.plan(for: display.flash, prefersSteady: prefersSteady())
         else { return }
         blinkTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: halfPeriod)
+                try? await Task.sleep(for: redToggleInterval)
                 guard !Task.isCancelled, let self else { return }
                 self.redOn.toggle()
                 self.render()

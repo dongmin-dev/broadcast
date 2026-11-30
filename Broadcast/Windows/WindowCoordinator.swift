@@ -1,7 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// The app's windows. The app is menu-bar only; these are the only windows.
 enum AppWindow: String, CaseIterable, Sendable {
     case onboarding
     case settings
@@ -16,7 +15,6 @@ enum AppWindow: String, CaseIterable, Sendable {
     }
 }
 
-/// The part of `NSApplication` the coordinator needs; swapped out in tests.
 @MainActor
 protocol ApplicationActivating: AnyObject {
     func setActivationPolicy(_ policy: NSApplication.ActivationPolicy)
@@ -34,14 +32,6 @@ final class SystemApplicationActivator: ApplicationActivating {
     }
 }
 
-/// Opens and tracks the Onboarding, Settings and About windows.
-///
-/// With no window open the app is an accessory (menu bar only, no Dock icon).
-/// While any window is open it is a regular app (Dock icon, app menu) and is
-/// brought to the front; when the last window closes it goes back to accessory.
-///
-/// Placement: a window reopens where it was last closed (frame autosave);
-/// the first time, it is centred after its SwiftUI content has been laid out.
 @MainActor
 final class WindowCoordinator: NSObject, NSWindowDelegate {
     typealias WindowFactory = @MainActor (AppWindow) -> NSWindow
@@ -51,14 +41,12 @@ final class WindowCoordinator: NSObject, NSWindowDelegate {
     private let autosavePrefix: String
     private var windows: [AppWindow: NSWindow] = [:]
 
-    /// The policy most recently applied to the application.
     private(set) var activationPolicy: NSApplication.ActivationPolicy = .accessory
 
     var openWindows: Set<AppWindow> { Set(windows.keys) }
 
     func isOpen(_ kind: AppWindow) -> Bool { windows[kind] != nil }
 
-    /// The policy that should apply for a given set of open windows.
     static func activationPolicy(forOpenWindows open: Set<AppWindow>) -> NSApplication.ActivationPolicy {
         open.isEmpty ? .accessory : .regular
     }
@@ -78,8 +66,6 @@ final class WindowCoordinator: NSObject, NSWindowDelegate {
         "\(autosavePrefix).\(kind.rawValue)"
     }
 
-    /// Shows the window (creating it if needed), shows the Dock icon and
-    /// brings the app to the front.
     func open(_ kind: AppWindow) {
         let window: NSWindow
         if let existing = windows[kind] {
@@ -89,49 +75,47 @@ final class WindowCoordinator: NSObject, NSWindowDelegate {
             window.isReleasedWhenClosed = false
             window.delegate = self
             windows[kind] = window
-            place(window, kind: kind)
+            sizeToContentThenRestoreOrCentre(window, kind: kind)
         }
         updateActivationPolicy()
         application.activate()
         window.makeKeyAndOrderFront(nil)
     }
 
-    /// Closes the window if it is open.
     func close(_ kind: AppWindow) {
         windows[kind]?.close()
     }
 
     func window(for kind: AppWindow) -> NSWindow? { windows[kind] }
 
-    /// Sizes the window to its laid-out content, then restores the saved
-    /// position or, if there is none, centres it.
-    private func place(_ window: NSWindow, kind: AppWindow) {
+    private func sizeToContentThenRestoreOrCentre(_ window: NSWindow, kind: AppWindow) {
         let name = autosaveName(for: kind)
         if let content = window.contentViewController?.view {
             content.layoutSubtreeIfNeeded()
             let fitting = content.fittingSize
             if fitting.width > 1, fitting.height > 1 { window.setContentSize(fitting) }
         }
-        let size = window.frame.size
-        if window.setFrameUsingName(name) {
-            // Keep the saved position, but the current content's size.
-            let top = window.frame.maxY
-            window.setFrame(NSRect(x: window.frame.minX, y: top - size.height, width: size.width, height: size.height),
-                            display: false)
-        } else {
+        if !restoreSavedPosition(of: window, named: name, keepingSize: window.frame.size) {
             window.center()
         }
         window.setFrameAutosaveName(name)
     }
 
-    // MARK: NSWindowDelegate
+    private func restoreSavedPosition(of window: NSWindow, named name: NSWindow.FrameAutosaveName,
+                                      keepingSize size: NSSize) -> Bool {
+        guard window.setFrameUsingName(name) else { return false }
+        let savedTop = window.frame.maxY
+        let frame = NSRect(x: window.frame.minX, y: savedTop - size.height, width: size.width, height: size.height)
+        window.setFrame(frame, display: false)
+        return true
+    }
 
     func windowWillClose(_ notification: Notification) {
         guard let closing = notification.object as? NSWindow,
               let kind = windows.first(where: { $0.value === closing })?.key
         else { return }
         closing.saveFrame(usingName: autosaveName(for: kind))
-        // Release the autosave name so the next window of this kind can use it.
+        // NSWindow rejects an autosave name still held by another (closed but alive) window.
         closing.setFrameAutosaveName("")
         closing.delegate = nil
         windows[kind] = nil
@@ -145,7 +129,7 @@ final class WindowCoordinator: NSObject, NSWindowDelegate {
         application.setActivationPolicy(policy)
     }
 
-    // MARK: Default windows
+    static let fixedSizeStyleWithoutMinimizeOrZoom: NSWindow.StyleMask = [.titled, .closable]
 
     static func makeDefaultWindow(for kind: AppWindow) -> NSWindow {
         let hosting = NSHostingController(rootView: AnyView(EmptyView()))
@@ -158,8 +142,7 @@ final class WindowCoordinator: NSObject, NSWindowDelegate {
         case .about: AnyView(AboutView())
         }
         window.title = kind.title
-        // Settings and About: no minimise/zoom (HIG: dim them for settings).
-        window.styleMask = [.titled, .closable]
+        window.styleMask = fixedSizeStyleWithoutMinimizeOrZoom
         if kind == .about {
             window.titleVisibility = .hidden
             window.titlebarAppearsTransparent = true

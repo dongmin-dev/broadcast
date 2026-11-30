@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// Placeholder; a later task fills in the onboarding flow.
 struct OnboardingView: View {
     var onFinish: @MainActor () -> Void = {}
 

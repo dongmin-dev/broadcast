@@ -1,15 +1,6 @@
 import AVFoundation
 import Accelerate
 
-/// Finds the tune's final beat: the last strong onset in the tail of the file.
-///
-/// Method (same as the offline measurement recorded in `.kitchen/notes.md`):
-/// decode the last `tailSeconds` to mono, take 1024-sample Hann-windowed DFT
-/// frames every 5 ms, compute linear-magnitude spectral flux (sum of positive
-/// changes of `|X|` between frames, so loud hits score higher than quiet
-/// ones after silence), pick flux peaks that are
-/// local maxima within ±50 ms, and return the last peak whose flux is at least
-/// `relativeThreshold` of the strongest flux in the analysed range.
 nonisolated enum FinalBeatDetector {
     static let frameSize = 1024
     static let tailSeconds: Double = 15
@@ -17,7 +8,6 @@ nonisolated enum FinalBeatDetector {
     static let peakRadiusSeconds: Double = 0.05
     static let relativeThreshold: Float = 0.7
 
-    /// The final beat of the audio file at `url`, in seconds from its start.
     static func finalBeat(in url: URL) throws -> TimeInterval? {
         let file = try AVAudioFile(forReading: url)
         let sampleRate = file.processingFormat.sampleRate
@@ -43,7 +33,6 @@ nonisolated enum FinalBeatDetector {
         return Double(start) / sampleRate + beat
     }
 
-    /// The final beat of mono `samples`, in seconds from the first sample.
     static func finalBeat(samples: [Float], sampleRate: Double) -> TimeInterval? {
         let n = frameSize
         let hop = max(1, Int(hopSeconds * sampleRate))

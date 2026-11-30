@@ -10,14 +10,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private(set) var audio: AudioPlayer?
     private(set) var statusItem: StatusItemController?
     private var menuController: StatusMenuController?
-    /// Text and flash from whatever drives alarms; the indicator comes from `menuState`.
-    private var alarmDisplay: StatusItemDisplay = .idle
+    private var alarmTextAndFlash: StatusItemDisplay = .idle
     private var dayObserver: NSObjectProtocol?
     #if DEBUG
     private var demo: DemoAlarm?
     #endif
 
-    /// True when the app is only hosting unit tests; skip UI side effects.
     static var isRunningTests: Bool {
         ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
             || NSClassFromString("XCTestCase") != nil
@@ -53,9 +51,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menuState.onChange = { [weak self] model in
             guard let self else { return }
             self.menuController?.model = model
-            self.statusItem?.display = self.alarmDisplay.with(indicator: model.indicator)
+            self.statusItem?.display = self.alarmTextAndFlash.with(indicator: model.indicator)
         }
-        // Stub data until the calendar is wired in.
         menuState.setMeetings(StubMeetings.rest(ofDayAfter: .now))
 
         dayObserver = NotificationCenter.default.addObserver(
@@ -78,9 +75,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
-    /// Shows alarm text/flash while keeping the alarms-off/muted indicator.
     private func showAlarm(_ display: StatusItemDisplay) {
-        alarmDisplay = display
+        alarmTextAndFlash = display
         statusItem?.display = display.with(indicator: menuState.model.indicator)
         menuState.setPlaying(audio?.isPlaying ?? false)
     }
