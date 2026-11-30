@@ -35,6 +35,10 @@ private func meeting(
         "https://teams.microsoft.com/l/meetup-join/19%3ameeting_abc%40thread.v2/0?context=x",
         "https://teams.live.com/meet/9123456789",
         "https://acme.webex.com/acme/j.php?MTID=m123",
+        "https://acme.webex.com/meet/jdoe",
+        "https://acme.my.webex.com/join/jdoe",
+        "https://team.whereby.com/standup",
+        "https://bluejeans.com/123456789/0042",
         "https://whereby.com/team-room",
         "https://around.co/r/team",
         "https://meet.jit.si/SomeRoom",
@@ -82,9 +86,53 @@ private func meeting(
         "https://notzoom.us/j/123",
         "ftp://meet.google.com/abc",
         "https://evil.com/meet.google.com/abc",
+        "https://pricing.webex.com/us/en/hybrid-work/meetings/",
+        "https://www.webex.com/pricing/index.html",
+        "https://help.webex.com/en-us/article/abc",
+        "https://whereby.com/information/pricing",
+        "https://whereby.com/pricing",
+        "https://www.gotomeeting.com/pricing",
+        "https://bluejeans.com/pricing",
+        "https://zoom.us/j/",
+        "https://around.co/blog/post",
     ])
     func ignoresNonMeetingLinks(_ link: String) {
         #expect(MeetingLinkDetector.meetingLink(for: meeting(location: link)) == nil)
+    }
+
+    @Test func decodesHTMLEntitiesInNotesLinks() {
+        let notes = #"<a href="https://acme.zoom.us/j/123?omn=123&amp;pwd=abc">Join</a>"#
+        let url = MeetingLinkDetector.meetingLink(for: meeting(notes: notes))
+        #expect(url?.absoluteString == "https://acme.zoom.us/j/123?omn=123&pwd=abc")
+        let items = URLComponents(url: url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        #expect(items.first { $0.name == "pwd" }?.value == "abc")
+        #expect(MeetingLinkDetector.decodeHTMLEntities("a&#38;b&#x26;c&quot;&unknown;&") == "a&b&c\"&unknown;&")
+    }
+
+    @Test func realLinkWinsOverEarlierMarketingLink() {
+        let notes = "Pricing: https://pricing.webex.com/us/en/hybrid-work/meetings/ Join: https://acme.webex.com/acme/j.php?MTID=m1"
+        #expect(MeetingLinkDetector.meetingLink(for: meeting(notes: notes))?.absoluteString == "https://acme.webex.com/acme/j.php?MTID=m1")
+    }
+
+    @Test func pathPrefixesAreNormalised() {
+        let p = MeetingProvider(name: "X", hosts: ["Example.COM"], pathPrefixes: ["Join/", "/Room"])
+        #expect(p.pathPrefixes == ["/join/", "/room"])
+        #expect(p.hosts == ["example.com"])
+        #expect(p.matches(URL(string: "https://example.com/Join/123")!))
+        #expect(p.matches(URL(string: "https://example.com/join/123")!))
+        #expect(p.matches(URL(string: "https://example.com/ROOM")!))
+        #expect(!p.matches(URL(string: "https://example.com/join/")!))
+        #expect(!p.matches(URL(string: "https://example.com/rooms")!))
+    }
+
+    @Test func wildcardSegments() {
+        let p = MeetingProvider(name: "X", hosts: ["example.com"], pathPrefixes: ["/*/j.php", "/#"],
+                                excludedPathPrefixes: ["/0"])
+        #expect(p.matches(URL(string: "https://example.com/site/j.php?x=1")!))
+        #expect(!p.matches(URL(string: "https://example.com/a/b/j.php")!))
+        #expect(p.matches(URL(string: "https://example.com/42")!))
+        #expect(!p.matches(URL(string: "https://example.com/4a")!))
+        #expect(!p.matches(URL(string: "https://example.com/0")!))
     }
 
     @Test func providerListIsSingleSourceAndNamed() {
