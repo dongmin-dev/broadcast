@@ -162,6 +162,52 @@ struct EventDecodingTests {
         #expect(event.selfResponseStatus == .needsAction)
     }
 
+    @Test("Offsetless dateTime values use the event's timeZone; explicit offsets win")
+    func offsetlessDateTime() throws {
+        let page = try JSONDecoder().decode(EventsPage.self, from: json("""
+        {"timeZone": "UTC", "items": [
+          {"id": "ny", "start": {"dateTime": "2026-11-24T09:00:00", "timeZone": "America/New_York"},
+                       "end": {"dateTime": "2026-11-24T09:30:00.500", "timeZone": "America/New_York"}},
+          {"id": "offset", "start": {"dateTime": "2026-11-24T09:00:00+09:00", "timeZone": "America/New_York"},
+                           "end": {"dateTime": "2026-11-24T10:00:00Z", "timeZone": "America/New_York"}},
+          {"id": "calendarZone", "start": {"dateTime": "2026-11-24T09:00:00"}, "end": {"dateTime": "2026-11-24T10:00:00"}}
+        ]}
+        """))
+        let events = Dictionary(uniqueKeysWithValues: (page.items ?? []).compactMap {
+            EventMapping.event(from: $0, calendarID: "c", allDayTimeZone: seoul, calendarTimeZone: TimeZone(identifier: "Europe/London"))
+        }.map { ($0.eventID, $0) })
+        #expect(events["ny"]?.start == utc("2026-11-24T14:00:00Z"))
+        #expect(events["ny"]?.end == utc("2026-11-24T14:30:00Z").addingTimeInterval(0.5))
+        #expect(events["offset"]?.start == utc("2026-11-24T00:00:00Z"))
+        #expect(events["offset"]?.end == utc("2026-11-24T10:00:00Z"))
+        #expect(events["calendarZone"]?.start == utc("2026-11-24T09:00:00Z"))
+    }
+
+    @Test("A cancelled recurring instance with only originalStartTime is kept")
+    func cancelledInstanceWithOriginalStart() throws {
+        let page = try JSONDecoder().decode(EventsPage.self, from: json("""
+        {"items": [
+          {"id": "weekly_20261124T010000Z", "status": "cancelled", "recurringEventId": "weekly",
+           "originalStartTime": {"dateTime": "2026-11-24T10:00:00+09:00", "timeZone": "Asia/Seoul"}},
+          {"id": "daily_20261125", "status": "cancelled", "recurringEventId": "daily",
+           "originalStartTime": {"date": "2026-11-25"}},
+          {"id": "notCancelled", "status": "confirmed", "originalStartTime": {"dateTime": "2026-11-24T10:00:00Z"}}
+        ]}
+        """))
+        let events = Dictionary(uniqueKeysWithValues: (page.items ?? []).compactMap {
+            EventMapping.event(from: $0, calendarID: "c", allDayTimeZone: seoul)
+        }.map { ($0.eventID, $0) })
+        let timed = try #require(events["weekly_20261124T010000Z"])
+        #expect(timed.isCancelled)
+        #expect(timed.recurringEventID == "weekly")
+        #expect(timed.start == utc("2026-11-24T01:00:00Z"))
+        #expect(timed.end == timed.start)
+        let allDay = try #require(events["daily_20261125"])
+        #expect(allDay.isAllDay)
+        #expect(allDay.end.timeIntervalSince(allDay.start) == 86_400)
+        #expect(events["notCancelled"] == nil)
+    }
+
     @Test("Deleted events without times are dropped")
     func deleted() throws {
         #expect(try decodeFixture()["deleted-no-times"] == nil)
@@ -258,6 +304,20 @@ struct GoogleCalendarClientTests {
         #expect(queryItems(transport.requests.last!.url!)["showDeleted"] == "true")
     }
 
+    @Test("Cancelled recurring instances without start are returned only when cancelled events are requested")
+    func cancelledInstancesInRange() async throws {
+        let transport = StubTransport { request in
+            let showDeleted = queryItems(request.url!)["showDeleted"] == "true"
+            let cancelled = #"{"id":"weekly_1","status":"cancelled","recurringEventId":"weekly","originalStartTime":{"dateTime":"2026-11-24T10:00:00+09:00"}}"#
+            return (200, [:], json(#"{"items":["# + (showDeleted ? cancelled : "") + "]}"))
+        }
+        let client = makeClient(transport)
+        let withCancelled = try await client.events(calendarIDs: ["primary"], from: from, to: to, includeCancelled: true)
+        #expect(withCancelled.map(\.eventID) == ["weekly_1"])
+        #expect(withCancelled.first?.isCancelled == true)
+        #expect(try await client.events(calendarIDs: ["primary"], from: from, to: to).isEmpty)
+    }
+
     @Test("No calendar IDs means no requests")
     func empty() async throws {
         let transport = StubTransport { _ in (500, [:], Data()) }
@@ -277,6 +337,40 @@ struct GoogleCalendarClientTests {
         _ = try await makeClient(transport, tokens: tokens).calendars()
         #expect(tokens.forcedRefreshes == 1)
         #expect(transport.requests.map { $0.value(forHTTPHeaderField: "Authorization") } == ["Bearer token-1", "Bearer token-2"])
+    }
+
+    @Test("A delayed 401 retries with the session's newer token without forcing a refresh")
+    func delayedUnauthorizedUsesNewerToken() async throws {
+        let tokens = StubTokens()
+        let transport = StubTransport { request in
+            if request.value(forHTTPHeaderField: "Authorization") == "Bearer token-1" {
+                tokens.refreshElsewhere()
+                return (401, [:], Data())
+            }
+            return (200, [:], json(#"{"items":[]}"#))
+        }
+        _ = try await makeClient(transport, tokens: tokens).calendars()
+        #expect(tokens.forcedRefreshes == 0)
+        #expect(transport.requests.map { $0.value(forHTTPHeaderField: "Authorization") } == ["Bearer token-1", "Bearer token-2"])
+    }
+
+    @Test("A 401 with the newer token still forces one refresh")
+    func newerTokenAlsoRejected() async throws {
+        let tokens = StubTokens()
+        let transport = StubTransport { request in
+            switch request.value(forHTTPHeaderField: "Authorization") {
+            case "Bearer token-1":
+                tokens.refreshElsewhere()
+                return (401, [:], Data())
+            case "Bearer token-2":
+                return (401, [:], Data())
+            default:
+                return (200, [:], json(#"{"items":[]}"#))
+            }
+        }
+        _ = try await makeClient(transport, tokens: tokens).calendars()
+        #expect(tokens.forcedRefreshes == 1)
+        #expect(transport.requests.map { $0.value(forHTTPHeaderField: "Authorization") } == ["Bearer token-1", "Bearer token-2", "Bearer token-3"])
     }
 
     @Test("A second 401 throws unauthorized")

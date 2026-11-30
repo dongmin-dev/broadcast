@@ -145,24 +145,26 @@ struct StoredCredential: Codable, Sendable, Equatable {
     var refreshToken: String
     var grantedScopes: [String]
     var email: String?
+    var accountID: String?
     var clientID: String?
     var sessionID: String
 
     init(
         accessToken: String, accessTokenExpiry: Date, refreshToken: String, grantedScopes: [String],
-        email: String?, clientID: String?, sessionID: String = UUID().uuidString
+        email: String?, accountID: String? = nil, clientID: String?, sessionID: String = UUID().uuidString
     ) {
         self.accessToken = accessToken
         self.accessTokenExpiry = accessTokenExpiry
         self.refreshToken = refreshToken
         self.grantedScopes = grantedScopes
         self.email = email
+        self.accountID = accountID
         self.clientID = clientID
         self.sessionID = sessionID
     }
 
     enum CodingKeys: String, CodingKey {
-        case accessToken, accessTokenExpiry, refreshToken, grantedScopes, email, clientID, sessionID
+        case accessToken, accessTokenExpiry, refreshToken, grantedScopes, email, accountID, clientID, sessionID
     }
 
     init(from decoder: any Decoder) throws {
@@ -172,6 +174,7 @@ struct StoredCredential: Codable, Sendable, Equatable {
         refreshToken = try c.decode(String.self, forKey: .refreshToken)
         grantedScopes = try c.decode([String].self, forKey: .grantedScopes)
         email = try c.decodeIfPresent(String.self, forKey: .email)
+        accountID = try c.decodeIfPresent(String.self, forKey: .accountID)
         clientID = try c.decodeIfPresent(String.self, forKey: .clientID)
         sessionID = try c.decodeIfPresent(String.self, forKey: .sessionID) ?? UUID().uuidString
     }

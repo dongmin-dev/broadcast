@@ -116,4 +116,33 @@ struct LoopbackTests {
         #expect(queryItems(redirect)["code"] == "fresh")
         #expect(staleStatus.values == [400])
     }
+
+    @Test("Callback paths keep their trailing slash")
+    func trailingSlash() {
+        #expect(LoopbackRedirectServer.path(of: URL(string: "http://127.0.0.1:1/oauth2redirect/?code=c")!) == "/oauth2redirect/")
+        #expect(LoopbackRedirectServer.path(of: URL(string: "http://127.0.0.1:1/oauth2redirect?code=c")!) == "/oauth2redirect")
+    }
+
+    @Test("A redirect path with a trailing slash only accepts callbacks with that slash")
+    func trailingSlashListener() async throws {
+        let configuration = GoogleAuthConfiguration(clientID: "id", redirectPath: "/cb/")
+        let wrongPathStatus = Recorder<Int>()
+        let opener: LoopbackAuthorizationUserAgent.Opener = { authURL in
+            guard let redirect = queryItems(authURL)["redirect_uri"] else { return false }
+            Task {
+                let withoutSlash = String(redirect.dropLast())
+                let wrong = try? await URLSession.shared.data(from: URL(string: withoutSlash + "?state=s&code=wrong")!)
+                wrongPathStatus.append((wrong?.1 as? HTTPURLResponse)?.statusCode ?? 0)
+                _ = try? await URLSession.shared.data(from: URL(string: redirect + "?state=s&code=right")!)
+            }
+            return true
+        }
+        let agent = LoopbackAuthorizationUserAgent(timeout: .seconds(10), open: opener)
+        let redirect = try await agent.authorize(configuration: configuration, expectedState: "s") { redirectURI in
+            #expect(redirectURI.absoluteString.hasSuffix("/cb/"))
+            return AuthorizationRequest(configuration: configuration, redirectURI: redirectURI, state: "s").url
+        }
+        #expect(queryItems(redirect)["code"] == "right")
+        #expect(wrongPathStatus.values == [404])
+    }
 }

@@ -86,6 +86,7 @@ final class StubTokens: AccessTokenProvider {
     var forcedRefreshes: Int { state.withLock { $0.forced } }
 
     func switchSession() { state.withLock { $0.session += 1 } }
+    func refreshElsewhere() { state.withLock { $0.token += 1 } }
 
     func accessToken(forceRefresh: Bool, session: String?) async throws -> AccessToken {
         try state.withLock { state in

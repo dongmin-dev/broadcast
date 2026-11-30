@@ -68,5 +68,6 @@ enum GoogleEndpoints {
     static let authorization = URL(string: "https://accounts.google.com/o/oauth2/v2/auth")!
     static let token = URL(string: "https://oauth2.googleapis.com/token")!
     static let revocation = URL(string: "https://oauth2.googleapis.com/revoke")!
+    static let tokenInfo = URL(string: "https://oauth2.googleapis.com/tokeninfo")!
     static let calendarAPI = URL(string: "https://www.googleapis.com/calendar/v3")!
 }

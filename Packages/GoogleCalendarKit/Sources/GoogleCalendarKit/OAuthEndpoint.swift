@@ -108,6 +108,21 @@ struct OAuthEndpoint: Sendable {
         }
     }
 
+    func accountID(accessToken: String) async throws -> String? {
+        var components = URLComponents(url: GoogleEndpoints.tokenInfo, resolvingAgainstBaseURL: false)!
+        components.percentEncodedQuery = FormEncoding.encode([("access_token", accessToken)])
+        var request = URLRequest(url: components.url!)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let (data, response) = try await transport.send(request)
+        guard response.statusCode == 200 else {
+            throw GoogleCalendarError.http(status: response.statusCode, message: String(data: data, encoding: .utf8))
+        }
+        // Google documents "sub" only for tokens that include the openid or profile scope; it may be absent.
+        struct TokenInfo: Decodable { let sub: String? }
+        let sub = try JSONDecoder().decode(TokenInfo.self, from: data).sub
+        return sub.flatMap { $0.isEmpty ? nil : $0 }
+    }
+
     private func tokenRequest(_ pairs: [(String, String)]) async throws -> TokenResponse {
         let request = FormEncoding.formRequest(url: GoogleEndpoints.token, pairs)
         let (data, response) = try await transport.send(request)

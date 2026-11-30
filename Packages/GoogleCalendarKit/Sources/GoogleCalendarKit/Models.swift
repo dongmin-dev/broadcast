@@ -141,6 +141,7 @@ struct EventResource: Decodable {
     let hangoutLink: String?
     let start: EventDateTime?
     let end: EventDateTime?
+    let originalStartTime: EventDateTime?
     let attendees: [Attendee]?
     let conferenceData: ConferenceData?
 }
@@ -149,13 +150,14 @@ enum EventMapping {
     static func event(
         from resource: EventResource,
         calendarID: String,
-        allDayTimeZone: TimeZone
+        allDayTimeZone: TimeZone,
+        calendarTimeZone: TimeZone? = nil
     ) -> GoogleCalendarEvent? {
-        guard let startValue = resource.start,
-              let (start, isAllDay) = parse(startValue, allDayTimeZone: allDayTimeZone)
-        else { return nil }
-        let end = resource.end.flatMap { parse($0, allDayTimeZone: allDayTimeZone)?.0 }
-            ?? (isAllDay ? start.addingTimeInterval(86_400) : start)
+        let isCancelled = resource.status == "cancelled"
+        let zones = Zones(allDay: allDayTimeZone, calendar: calendarTimeZone)
+        let startValue = resource.start ?? (isCancelled ? resource.originalStartTime : nil)
+        guard let startValue, let (start, isAllDay) = parse(startValue, zones: zones) else { return nil }
+        let end = resource.start == nil ? nil : resource.end.flatMap { parse($0, zones: zones)?.0 }
 
         let selfStatus = resource.attendees?
             .first { $0.isSelf == true }?
@@ -172,9 +174,9 @@ enum EventMapping {
             iCalUID: resource.iCalUID,
             title: resource.summary ?? "",
             start: start,
-            end: end,
+            end: end ?? (isAllDay ? start.addingTimeInterval(86_400) : start),
             isAllDay: isAllDay,
-            isCancelled: resource.status == "cancelled",
+            isCancelled: isCancelled,
             selfResponseStatus: selfStatus,
             conferenceURL: conference,
             location: resource.location.flatMap { $0.isEmpty ? nil : $0 },
@@ -183,12 +185,25 @@ enum EventMapping {
         )
     }
 
+    struct Zones {
+        let allDay: TimeZone
+        let calendar: TimeZone?
+    }
+
     static func parse(_ value: EventResource.EventDateTime, allDayTimeZone: TimeZone) -> (Date, Bool)? {
+        parse(value, zones: Zones(allDay: allDayTimeZone, calendar: nil))
+    }
+
+    static func parse(_ value: EventResource.EventDateTime, zones: Zones) -> (Date, Bool)? {
         if let dateTime = value.dateTime {
+            if let local = RFC3339.LocalDateTime(dateTime) {
+                let zone = value.timeZone.flatMap(TimeZone.init(identifier:)) ?? zones.calendar ?? zones.allDay
+                return local.date(in: zone).map { ($0, false) }
+            }
             return RFC3339.date(from: dateTime).map { ($0, false) }
         }
         if let date = value.date {
-            return RFC3339.allDayDate(from: date, timeZone: allDayTimeZone).map { ($0, true) }
+            return RFC3339.allDayDate(from: date, timeZone: zones.allDay).map { ($0, true) }
         }
         return nil
     }
@@ -207,6 +222,27 @@ enum RFC3339 {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
         return calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2]))
+    }
+
+    struct LocalDateTime {
+        let components: DateComponents
+        let fraction: Double
+
+        init?(_ string: String) {
+            let pattern = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d+)?$/
+            guard let match = string.wholeMatch(of: pattern),
+                  let year = Int(match.1), let month = Int(match.2), let day = Int(match.3),
+                  let hour = Int(match.4), let minute = Int(match.5), let second = Int(match.6)
+            else { return nil }
+            components = DateComponents(year: year, month: month, day: day, hour: hour, minute: minute, second: second)
+            fraction = match.7.flatMap { Double("0" + $0) } ?? 0
+        }
+
+        func date(in timeZone: TimeZone) -> Date? {
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = timeZone
+            return calendar.date(from: components)?.addingTimeInterval(fraction)
+        }
     }
 
     static func string(from date: Date) -> String {
