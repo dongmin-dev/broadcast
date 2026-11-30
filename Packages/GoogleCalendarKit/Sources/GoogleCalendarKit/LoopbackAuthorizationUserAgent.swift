@@ -35,7 +35,7 @@ public struct LoopbackAuthorizationUserAgent: AuthorizationUserAgent {
     ) async throws -> URL {
         let server = try LoopbackRedirectServer(
             host: configuration.redirectHost, port: configuration.redirectPort,
-            path: configuration.redirectPath, expectedState: expectedState
+            path: try configuration.encodedRedirectPath(), expectedState: expectedState
         )
         defer { server.stop() }
         let port = try await server.start()

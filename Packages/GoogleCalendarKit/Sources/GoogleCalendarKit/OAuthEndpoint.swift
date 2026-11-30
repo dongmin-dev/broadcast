@@ -18,7 +18,7 @@ struct AuthorizationRequest: Sendable {
             ("client_id", configuration.clientID),
             ("redirect_uri", redirectURI.absoluteString),
             ("response_type", "code"),
-            ("scope", configuration.scopes.joined(separator: " ")),
+            ("scope", configuration.requestedScopes.joined(separator: " ")),
             ("code_challenge", pkce.challenge),
             ("code_challenge_method", pkce.method),
             ("state", state),
@@ -49,6 +49,7 @@ struct TokenResponse: Decodable, Sendable {
     let refreshToken: String?
     let scope: String?
     let tokenType: String?
+    let idToken: String?
 
     enum CodingKeys: String, CodingKey {
         case accessToken = "access_token"
@@ -56,10 +57,76 @@ struct TokenResponse: Decodable, Sendable {
         case refreshToken = "refresh_token"
         case scope
         case tokenType = "token_type"
+        case idToken = "id_token"
+    }
+
+    init(accessToken: String, expiresIn: TimeInterval, refreshToken: String?, scope: String?, tokenType: String?, idToken: String? = nil) {
+        self.accessToken = accessToken
+        self.expiresIn = expiresIn
+        self.refreshToken = refreshToken
+        self.scope = scope
+        self.tokenType = tokenType
+        self.idToken = idToken
+    }
+
+    func subject(audience: String) -> String? {
+        idToken.flatMap { IDTokenClaims(jwt: $0) }.flatMap { $0.subject(audience: audience) }
     }
 
     var scopes: [String]? {
         scope.map { $0.split(separator: " ").map(String.init) }
+    }
+}
+
+// The ID token comes straight from Google's token endpoint over TLS, so OpenID Connect does not require checking its signature.
+struct IDTokenClaims: Decodable {
+    enum Audience: Decodable {
+        case one(String)
+        case many([String])
+
+        init(from decoder: any Decoder) throws {
+            let container = try decoder.singleValueContainer()
+            if let value = try? container.decode(String.self) {
+                self = .one(value)
+            } else {
+                self = .many(try container.decode([String].self))
+            }
+        }
+
+        func contains(_ clientID: String) -> Bool {
+            switch self {
+            case .one(let value): value == clientID
+            case .many(let values): values.contains(clientID)
+            }
+        }
+    }
+
+    static let issuers: Set<String> = ["https://accounts.google.com", "accounts.google.com"]
+
+    let iss: String?
+    let aud: Audience?
+    let sub: String?
+
+    init?(jwt: String) {
+        let segments = jwt.split(separator: ".", omittingEmptySubsequences: false)
+        guard segments.count == 3, let payload = Data(base64URLEncoded: String(segments[1])),
+              let claims = try? JSONDecoder().decode(IDTokenClaims.self, from: payload)
+        else { return nil }
+        self = claims
+    }
+
+    func subject(audience: String) -> String? {
+        guard let iss, Self.issuers.contains(iss), aud?.contains(audience) == true,
+              let sub, !sub.isEmpty else { return nil }
+        return sub
+    }
+}
+
+extension Data {
+    init?(base64URLEncoded value: String) {
+        var base64 = value.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        base64 += String(repeating: "=", count: (4 - base64.count % 4) % 4)
+        self.init(base64Encoded: base64)
     }
 }
 
@@ -109,9 +176,9 @@ struct OAuthEndpoint: Sendable {
     }
 
     func accountID(accessToken: String) async throws -> String? {
-        var components = URLComponents(url: GoogleEndpoints.tokenInfo, resolvingAgainstBaseURL: false)!
-        components.percentEncodedQuery = FormEncoding.encode([("access_token", accessToken)])
-        var request = URLRequest(url: components.url!)
+        var request = URLRequest(url: GoogleEndpoints.tokenInfo)
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         let (data, response) = try await transport.send(request)
         guard response.statusCode == 200 else {

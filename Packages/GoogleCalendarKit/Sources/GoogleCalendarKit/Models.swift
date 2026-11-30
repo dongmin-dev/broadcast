@@ -174,7 +174,7 @@ enum EventMapping {
             iCalUID: resource.iCalUID,
             title: resource.summary ?? "",
             start: start,
-            end: end ?? (isAllDay ? start.addingTimeInterval(86_400) : start),
+            end: end ?? (isAllDay ? RFC3339.nextDay(after: start, timeZone: allDayTimeZone) : start),
             isAllDay: isAllDay,
             isCancelled: isCancelled,
             selfResponseStatus: selfStatus,
@@ -243,6 +243,12 @@ enum RFC3339 {
             calendar.timeZone = timeZone
             return calendar.date(from: components)?.addingTimeInterval(fraction)
         }
+    }
+
+    static func nextDay(after date: Date, timeZone: TimeZone) -> Date {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        return calendar.date(byAdding: .day, value: 1, to: date) ?? date.addingTimeInterval(86_400)
     }
 
     static func string(from date: Date) -> String {

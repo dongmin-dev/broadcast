@@ -14,20 +14,14 @@ Broadcast uses the flow Google recommends for macOS desktop apps:
   listens on briefly while you sign in,
 - PKCE (S256).
 
-After sign-in the app asks Google's `tokeninfo` endpoint for the account's stable ID
-(`sub`) so that signing in with another account can tell whether the old grant belongs to a
-different account. Google documents `sub` there only for tokens with the `openid` or
-`profile` scope, which Broadcast does not request; when Google leaves it out, the app keeps
-the old grant instead of revoking it. You can remove an unused grant at
-<https://myaccount.google.com/permissions>.
-
 Google no longer supports custom URL schemes for this, so you **do not** register a
 redirect URI or a URL scheme anywhere. Desktop clients accept any loopback port.
 
-The app asks for two read-only scopes:
+The app asks for two read-only Calendar scopes, plus `openid`:
 
 | Scope | Why |
 | --- | --- |
+| `openid` | Gives the app your account's stable Google ID (`sub`) and nothing else (no name, no email). The app uses it to tell whether signing in again is the same account; only then does it revoke the previous account's access. |
 | `https://www.googleapis.com/auth/calendar.events.readonly` | Read upcoming events |
 | `https://www.googleapis.com/auth/calendar.calendarlist.readonly` | List your calendars, and show your account email (your primary calendar's ID) |
 
@@ -60,6 +54,9 @@ The app asks for two read-only scopes:
    - `.../auth/calendar.calendarlist.readonly` ("See the list of Google calendars you're
      subscribed to")
 
+   Then filter for `openid` and tick it too ("Associate you with your personal info on
+   Google"; it is a non-sensitive scope).
+
    Click **Update**, then **Save**.
 
    **If the two scopes are not in the list:**
@@ -74,10 +71,11 @@ The app asks for two read-only scopes:
       ```text
       https://www.googleapis.com/auth/calendar.events.readonly
       https://www.googleapis.com/auth/calendar.calendarlist.readonly
+      openid
       ```
 
-      Click **Add to table**, make sure both rows are ticked, click **Update**, then
-      **Save**. They are listed under **sensitive scopes**; that is expected.
+      Click **Add to table**, make sure all three rows are ticked, click **Update**, then
+      **Save**. The two Calendar scopes are listed under **sensitive scopes**; that is expected.
    3. If the console refuses both ways, carry on with the next step. For an app in
       **Testing** used only by its test users, Google does not document that the scopes
       must be declared here; the app asks for them in its sign-in request either way, and

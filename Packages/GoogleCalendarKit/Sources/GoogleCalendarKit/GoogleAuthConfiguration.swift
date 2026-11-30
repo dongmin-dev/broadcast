@@ -4,6 +4,7 @@ public struct GoogleAuthConfiguration: Sendable, Hashable {
     public static let eventsReadOnlyScope = "https://www.googleapis.com/auth/calendar.events.readonly"
     public static let calendarListReadOnlyScope = "https://www.googleapis.com/auth/calendar.calendarlist.readonly"
     public static let defaultScopes = [eventsReadOnlyScope, calendarListReadOnlyScope]
+    public static let identityScope = "openid"
 
     public static let clientIDInfoPlistKey = "GoogleClientID"
     public static let clientSecretInfoPlistKey = "GoogleClientSecret"
@@ -53,6 +54,18 @@ public struct GoogleAuthConfiguration: Sendable, Hashable {
         guard let string = (value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
               !string.isEmpty, !string.hasPrefix("$(") else { return nil }
         return string
+    }
+
+    var requestedScopes: [String] {
+        [Self.identityScope] + scopes.filter { $0 != Self.identityScope }
+    }
+
+    func encodedRedirectPath() throws -> String {
+        let uri = try redirectURI(port: 1)
+        guard let path = URLComponents(url: uri, resolvingAgainstBaseURL: false)?.percentEncodedPath else {
+            throw GoogleCalendarError.invalidConfiguration("Cannot encode redirect path \(redirectPath)")
+        }
+        return path
     }
 
     func redirectURI(port: UInt16) throws -> URL {

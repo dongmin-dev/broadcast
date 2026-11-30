@@ -626,6 +626,146 @@ struct GoogleAuthTests {
     }
 }
 
+private func tokenJSONWithIDToken(sub: String) -> Data {
+    json(#"{"access_token":"ya29.first","expires_in":3599,"refresh_token":"1//refresh-1","scope":"openid https://www.googleapis.com/auth/calendar.calendarlist.readonly https://www.googleapis.com/auth/calendar.events.readonly","id_token":"\#(idToken(sub: sub))"}"#)
+}
+
+@MainActor
+@Suite("GoogleAuth account identity")
+struct GoogleAuthIdentityTests {
+    @Test("The account ID comes from the ID token without a tokeninfo request")
+    func idTokenSubject() async throws {
+        let store = InMemoryCredentialStore()
+        let transport = googleStub(token: { _ in (200, tokenJSONWithIDToken(sub: "42")) }, sub: nil)
+        let auth = GoogleAuth(configuration: testConfiguration, store: store, transport: transport, userAgent: StubUserAgent())
+        try await auth.signIn()
+        #expect(try store.loadCredential()?.accountID == "42")
+        #expect(transport.requests(to: "oauth2.googleapis.com", path: "/tokeninfo").isEmpty)
+    }
+
+    @Test("An ID token for another client or issuer is ignored", arguments: [
+        idToken(sub: "42", audience: "other.apps.googleusercontent.com"),
+        idToken(sub: "42", issuer: "https://evil.example.com"),
+        "not-a-jwt",
+    ])
+    func foreignIDToken(token: String) {
+        let response = TokenResponse(accessToken: "a", expiresIn: 1, refreshToken: nil, scope: nil, tokenType: nil, idToken: token)
+        #expect(response.subject(audience: testConfiguration.clientID) == nil)
+    }
+
+    @Test("An ID token whose audience is a list containing the client is accepted")
+    func audienceList() throws {
+        let payload = Data(#"{"iss":"accounts.google.com","aud":["x","test-client.apps.googleusercontent.com"],"sub":"7"}"#.utf8)
+            .base64EncodedString().replacingOccurrences(of: "=", with: "")
+            .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+        let response = TokenResponse(accessToken: "a", expiresIn: 1, refreshToken: nil, scope: nil, tokenType: nil, idToken: "e30.\(payload).c2ln")
+        #expect(response.subject(audience: testConfiguration.clientID) == "7")
+    }
+
+    @Test("tokeninfo is called with the access token in the Authorization header, never in the URL or body")
+    func tokenInfoUsesHeader() async throws {
+        let transport = googleStub()
+        let auth = GoogleAuth(configuration: testConfiguration, store: InMemoryCredentialStore(), transport: transport, userAgent: StubUserAgent())
+        try await auth.signIn()
+        let request = try #require(transport.requests(to: "oauth2.googleapis.com", path: "/tokeninfo").first)
+        #expect(request.httpMethod == "POST")
+        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer ya29.first")
+        #expect(request.url?.query == nil)
+        #expect(request.httpBody == nil)
+        for sent in transport.requests {
+            #expect(sent.url?.absoluteString.contains("ya29") == false)
+        }
+    }
+
+    @Test("Cleanup after a cancelled sign-in reuses the account ID it already has")
+    func abandonReusesKnownID() async throws {
+        let store = InMemoryCredentialStore()
+        try store.saveCredential(signedInCredential(expiry: .distantFuture, accountID: storedAccountID))
+        let tokenInfoCalls = Recorder<Int>()
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/token": return (200, [:], tokenJSON)
+            case "/tokeninfo":
+                return tokenInfoCalls.record(1) == 1 ? (200, [:], tokenInfo(sub: newAccountID)) : (500, [:], Data())
+            case "/revoke": return (200, [:], Data())
+            default:
+                try await Task.sleep(for: .seconds(5))
+                return (200, [:], json(#"{"id":"me@example.com"}"#))
+            }
+        }
+        let auth = GoogleAuth(configuration: testConfiguration, store: store, transport: transport, userAgent: StubUserAgent())
+        let signIn = Task { try await auth.signIn() }
+        try await waitForRequest(transport, path: "/calendar/v3/users/me/calendarList/primary")
+        signIn.cancel()
+        await #expect(throws: GoogleCalendarError.signInCancelled) { try await signIn.value }
+        #expect(tokenInfoCalls.values.count == 1)
+        #expect(revokedTokens(transport) == ["1//refresh-1"])
+        #expect(auth.isSignedIn)
+    }
+
+    @Test("A stored credential without an account ID is upgraded through tokeninfo and revoked when it is another account")
+    func legacyCredentialUpgrade() async throws {
+        let store = InMemoryCredentialStore()
+        try store.saveCredential(signedInCredential(expiry: .distantFuture, refreshToken: "1//old", email: "old@example.com", accountID: nil))
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/token": return (200, [:], tokenJSONWithIDToken(sub: newAccountID))
+            case "/tokeninfo":
+                let bearer = request.value(forHTTPHeaderField: "Authorization")
+                return (200, [:], tokenInfo(sub: bearer == "Bearer ya29.stored" ? storedAccountID : newAccountID))
+            case "/revoke": return (200, [:], Data())
+            default: return (200, [:], json(#"{"id":"me@example.com"}"#))
+            }
+        }
+        let auth = GoogleAuth(configuration: testConfiguration, store: store, transport: transport, userAgent: StubUserAgent())
+        try await auth.signIn()
+        #expect(revokedTokens(transport) == ["1//old"])
+        #expect(try store.loadCredential()?.accountID == newAccountID)
+    }
+
+    @Test("A legacy credential with an expired access token is upgraded through a refresh")
+    func legacyCredentialUpgradeByRefresh() async throws {
+        let store = InMemoryCredentialStore()
+        try store.saveCredential(signedInCredential(expiry: .distantPast, refreshToken: "1//old", email: "old@example.com", accountID: nil))
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/token":
+                if formBody(request)["grant_type"] == "refresh_token" {
+                    return (200, [:], json(#"{"access_token":"ya29.oldfresh","expires_in":3600,"id_token":"\#(idToken(sub: storedAccountID))"}"#))
+                }
+                return (200, [:], tokenJSONWithIDToken(sub: newAccountID))
+            case "/tokeninfo": return (401, [:], Data())
+            case "/revoke": return (200, [:], Data())
+            default: return (200, [:], json(#"{"id":"me@example.com"}"#))
+            }
+        }
+        let auth = GoogleAuth(configuration: testConfiguration, store: store, transport: transport, userAgent: StubUserAgent())
+        try await auth.signIn()
+        #expect(revokedTokens(transport) == ["1//old"])
+    }
+
+    @Test("A legacy credential whose account cannot be identified is not revoked")
+    func legacyCredentialUnknown() async throws {
+        let store = InMemoryCredentialStore()
+        try store.saveCredential(signedInCredential(expiry: .distantFuture, refreshToken: "1//old", email: "old@example.com", accountID: nil))
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/token":
+                if formBody(request)["grant_type"] == "refresh_token" {
+                    return (200, [:], json(#"{"access_token":"ya29.oldfresh","expires_in":3600}"#))
+                }
+                return (200, [:], tokenJSONWithIDToken(sub: newAccountID))
+            case "/tokeninfo": return (200, [:], tokenInfo(sub: nil))
+            case "/revoke": return (200, [:], Data())
+            default: return (200, [:], json(#"{"id":"me@example.com"}"#))
+            }
+        }
+        let auth = GoogleAuth(configuration: testConfiguration, store: store, transport: transport, userAgent: StubUserAgent())
+        try await auth.signIn()
+        #expect(revokedTokens(transport).isEmpty)
+    }
+}
+
 private func waitForRequest(_ transport: StubTransport, path: String) async throws {
     let deadline = ContinuousClock.now + .seconds(5)
     while transport.requests.allSatisfy({ $0.url?.path != path }) {

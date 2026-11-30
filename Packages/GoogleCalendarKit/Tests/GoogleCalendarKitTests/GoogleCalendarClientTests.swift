@@ -208,6 +208,17 @@ struct EventDecodingTests {
         #expect(events["notCancelled"] == nil)
     }
 
+    @Test("A cancelled all-day instance on a daylight-saving day ends at the next local midnight")
+    func cancelledAllDayAcrossDST() throws {
+        let newYork = TimeZone(identifier: "America/New_York")!
+        let page = try JSONDecoder().decode(EventsPage.self, from: json("""
+        {"items": [{"id": "d_20270314", "status": "cancelled", "recurringEventId": "d", "originalStartTime": {"date": "2027-03-14"}}]}
+        """))
+        let event = try #require(page.items?.first.flatMap { EventMapping.event(from: $0, calendarID: "c", allDayTimeZone: newYork) })
+        #expect(event.start == utc("2027-03-14T05:00:00Z"))
+        #expect(event.end == utc("2027-03-15T04:00:00Z"))
+    }
+
     @Test("Deleted events without times are dropped")
     func deleted() throws {
         #expect(try decodeFixture()["deleted-no-times"] == nil)

@@ -50,7 +50,7 @@ struct AuthorizationURLTests {
         #expect(query["client_id"] == "test-client.apps.googleusercontent.com")
         #expect(query["redirect_uri"] == "http://127.0.0.1:53682/oauth2redirect")
         #expect(query["response_type"] == "code")
-        #expect(query["scope"] == "https://www.googleapis.com/auth/calendar.events.readonly https://www.googleapis.com/auth/calendar.calendarlist.readonly")
+        #expect(query["scope"] == "openid https://www.googleapis.com/auth/calendar.events.readonly https://www.googleapis.com/auth/calendar.calendarlist.readonly")
         #expect(query["code_challenge"] == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
         #expect(query["code_challenge_method"] == "S256")
         #expect(query["state"] == "xyz")

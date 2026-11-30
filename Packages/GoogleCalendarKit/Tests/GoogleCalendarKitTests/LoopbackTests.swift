@@ -145,4 +145,15 @@ struct LoopbackTests {
         #expect(queryItems(redirect)["code"] == "right")
         #expect(wrongPathStatus.values == [404])
     }
+
+    @Test("A non-ASCII redirect path is matched in its percent-encoded form")
+    func encodedPath() async throws {
+        let configuration = GoogleAuthConfiguration(clientID: "id", redirectPath: "/café/")
+        let agent = LoopbackAuthorizationUserAgent(timeout: .seconds(10), open: Self.browser(appending: "state=s&code=c"))
+        let redirect = try await agent.authorize(configuration: configuration, expectedState: "s") { redirectURI in
+            #expect(redirectURI.absoluteString.hasSuffix("/caf%C3%A9/"))
+            return AuthorizationRequest(configuration: configuration, redirectURI: redirectURI, state: "s").url
+        }
+        #expect(queryItems(redirect)["code"] == "c")
+    }
 }

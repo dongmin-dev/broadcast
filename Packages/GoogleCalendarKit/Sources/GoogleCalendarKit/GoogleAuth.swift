@@ -112,10 +112,11 @@ public final class GoogleAuth: AccessTokenProvider {
         guard let refreshToken = tokens.refreshToken else {
             throw GoogleCalendarError.invalidResponse("Google did not return a refresh token")
         }
-        let grant = IssuedGrant(accessToken: tokens.accessToken, refreshToken: refreshToken)
+        var grant = IssuedGrant(accessToken: tokens.accessToken, refreshToken: refreshToken)
         let newCredential: StoredCredential
         let replaced: StoredCredential?
         do {
+            grant.accountID = await accountID(for: tokens)
             newCredential = try await credential(from: tokens, grant: grant, issuedAt: issuedAt)
             try Task.checkCancellation()
             replaced = credential
@@ -130,13 +131,25 @@ public final class GoogleAuth: AccessTokenProvider {
     private struct IssuedGrant: Sendable {
         let accessToken: String
         let refreshToken: String
+        var accountID: String?
+    }
+
+    private func accountID(for tokens: TokenResponse) async -> String? {
+        if let subject = tokens.subject(audience: configuration.clientID) { return subject }
+        return try? await endpoint.accountID(accessToken: tokens.accessToken)
+    }
+
+    private func upgradedAccountID(of legacy: StoredCredential) async -> String? {
+        if let id = legacy.accountID { return id }
+        if let id = try? await endpoint.accountID(accessToken: legacy.accessToken) { return id }
+        guard let tokens = try? await endpoint.refresh(refreshToken: legacy.refreshToken) else { return nil }
+        return await accountID(for: tokens)
     }
 
     private func credential(from tokens: TokenResponse, grant: IssuedGrant, issuedAt: Date) async throws -> StoredCredential {
         let granted = tokens.scopes ?? configuration.scopes
         let missing = configuration.scopes.filter { !granted.contains($0) }
         guard missing.isEmpty else { throw GoogleCalendarError.missingScopes(missing) }
-        let accountID = try? await endpoint.accountID(accessToken: grant.accessToken)
         let email = try? await fetchAccountEmail(accessToken: grant.accessToken)
         return StoredCredential(
             accessToken: grant.accessToken,
@@ -144,7 +157,7 @@ public final class GoogleAuth: AccessTokenProvider {
             refreshToken: grant.refreshToken,
             grantedScopes: granted,
             email: email,
-            accountID: accountID,
+            accountID: grant.accountID,
             clientID: configuration.clientID
         )
     }
@@ -158,8 +171,9 @@ public final class GoogleAuth: AccessTokenProvider {
     }
 
     private func revokeGrant(of replaced: StoredCredential?, ifOtherAccountThan current: StoredCredential) async {
-        guard let replaced, replaced.refreshToken != current.refreshToken,
-              Self.differentAccounts(replaced.accountID, current.accountID) else { return }
+        guard let replaced, replaced.refreshToken != current.refreshToken, current.accountID != nil else { return }
+        let replacedAccountID = await upgradedAccountID(of: replaced)
+        guard Self.differentAccounts(replacedAccountID, current.accountID) else { return }
         // Google's revoke endpoint revokes the account's whole grant for this client, not just this token.
         await revoke(replaced.refreshToken)
     }
@@ -171,9 +185,12 @@ public final class GoogleAuth: AccessTokenProvider {
         }
         guard active.refreshToken != grant.refreshToken else { return }
         let endpoint = self.endpoint
-        let accessToken = grant.accessToken
-        let newAccountID = await Task { try? await endpoint.accountID(accessToken: accessToken) }.value
-        if Self.differentAccounts(active.accountID, newAccountID) {
+        let newAccountID = await Task { () -> String? in
+            if let known = grant.accountID { return known }
+            return try? await endpoint.accountID(accessToken: grant.accessToken)
+        }.value
+        let activeAccountID = await Task { await upgradedAccountID(of: active) }.value
+        if Self.differentAccounts(activeAccountID, newAccountID) {
             await revoke(grant.refreshToken)
         } else {
             Self.logger.notice("Abandoned grant may belong to the signed-in account; keeping it")
@@ -265,7 +282,7 @@ public final class GoogleAuth: AccessTokenProvider {
                 updated.email = try? await fetchAccountEmail(accessToken: updated.accessToken)
             }
             if updated.accountID == nil {
-                updated.accountID = try? await endpoint.accountID(accessToken: updated.accessToken)
+                updated.accountID = await accountID(for: tokens)
             }
             guard let active = credential else { throw GoogleCalendarError.notSignedIn }
             guard active.sessionID == current.sessionID else { throw GoogleCalendarError.sessionChanged }
