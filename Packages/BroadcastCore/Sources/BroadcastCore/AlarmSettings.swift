@@ -42,13 +42,13 @@ public struct AlarmSettings: Codable, Sendable, Equatable, Hashable {
     }
 
     public mutating func prune(meetings: [Meeting], now: Date) {
-        let ended = Set(meetings.lazy.filter { $0.end <= now }.map(\.id))
+        let ended = Set(meetings.lazy.filter { $0.presentationEnd <= now }.map(\.id))
         snoozedMeetingIDs.subtract(ended)
         if let mutedThrough, mutedThrough <= now { self.mutedThrough = nil }
     }
 
     public static func endOfDay(containing date: Date, calendar: Calendar = .current) -> Date {
-        let start = calendar.startOfDay(for: date)
-        return calendar.date(byAdding: .day, value: 1, to: start) ?? start.addingTimeInterval(86_400)
+        calendar.dateInterval(of: .day, for: date)?.end
+            ?? calendar.startOfDay(for: date).addingTimeInterval(86_400)
     }
 }

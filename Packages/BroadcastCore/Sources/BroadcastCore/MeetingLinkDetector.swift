@@ -42,23 +42,40 @@ private struct PathRule: Sendable, Equatable {
     enum Segment: Sendable, Equatable {
         case anySegment
         case digitsOnly
+        case letterGroups([Int])
         case literal(String)
 
         static let anySegmentSymbol = "*"
         static let digitsOnlySymbol = "#"
+        static let letterGroupsOpening: Character = "{"
+        static let letterGroupsClosing: Character = "}"
+        static let letterGroupSeparator: Character = "-"
 
         init(_ text: String) {
             switch text {
             case Self.anySegmentSymbol: self = .anySegment
             case Self.digitsOnlySymbol: self = .digitsOnly
-            default: self = .literal(text)
+            default: self = Self.letterGroups(in: text).map(Segment.letterGroups) ?? .literal(text)
             }
+        }
+
+        private static func letterGroups(in text: String) -> [Int]? {
+            guard text.first == letterGroupsOpening, text.last == letterGroupsClosing, text.count > 2 else { return nil }
+            let lengths = text.dropFirst().dropLast()
+                .split(separator: letterGroupSeparator, omittingEmptySubsequences: false)
+                .map { Int($0) }
+            guard lengths.allSatisfy({ ($0 ?? 0) > 0 }) else { return nil }
+            return lengths.compactMap { $0 }
         }
 
         var text: String {
             switch self {
             case .anySegment: Self.anySegmentSymbol
             case .digitsOnly: Self.digitsOnlySymbol
+            case .letterGroups(let lengths):
+                String(Self.letterGroupsOpening)
+                    + lengths.map(String.init).joined(separator: String(Self.letterGroupSeparator))
+                    + String(Self.letterGroupsClosing)
             case .literal(let text): text
             }
         }
@@ -67,6 +84,9 @@ private struct PathRule: Sendable, Equatable {
             switch self {
             case .anySegment: true
             case .digitsOnly: !pathSegment.isEmpty && pathSegment.allSatisfy { $0.isASCII && $0.isNumber }
+            case .letterGroups(let lengths):
+                pathSegment.split(separator: Self.letterGroupSeparator, omittingEmptySubsequences: false)
+                    .map { group in group.allSatisfy { $0.isASCII && $0.isLetter } ? group.count : -1 } == lengths
             case .literal(let text): text == pathSegment
             }
         }
@@ -96,7 +116,8 @@ public enum MeetingLinkDetector {
     public static let providers: [MeetingProvider] = [
         MeetingProvider(name: "Zoom", hosts: ["zoom.us", "zoom.com", "zoomgov.com"],
                         pathPrefixes: ["/j/", "/my/", "/s/", "/w/", "/wc/"]),
-        MeetingProvider(name: "Google Meet", hosts: ["meet.google.com"]),
+        MeetingProvider(name: "Google Meet", hosts: ["meet.google.com"],
+                        pathPrefixes: ["/{3-4-3}", "/{10}", "/lookup/"]),
         MeetingProvider(name: "Microsoft Teams", hosts: ["teams.microsoft.com", "teams.live.com", "teams.microsoft.us"],
                         pathPrefixes: ["/l/meetup-join/", "/meet/", "/v2/", "/dl/launcher/"]),
         MeetingProvider(name: "Webex", hosts: ["webex.com"],
