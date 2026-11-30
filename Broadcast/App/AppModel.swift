@@ -41,7 +41,7 @@ final class AppModel {
         account.onAccountChange = { [weak self] account in self?.accountChanged(account) }
         calendars.onChange = { [weak self] in self?.sync.calendarSelectionChanged() }
 
-        if account.isSignedIn { adoptAccountData(email: account.email, claimingUnownedData: true) }
+        if account.isSignedIn { adoptAccountData(email: account.email, moment: .launchWithStoredSession) }
         engine.setMeetings(sync.meetings)
         sync.isActive = account.isSignedIn
         sync.requestRefresh(.launch)
@@ -77,10 +77,16 @@ final class AppModel {
     }
 
     func signOut() async {
-        await account.signOut()
-        guard !account.isSignedIn else { return }
+        sync.isActive = false
         forgetAccountData()
         settings.accountDataOwner = nil
+        onChange?()
+        await account.signOut()
+        if account.isSignedIn {
+            adoptAccountData(email: account.email, moment: .newSignIn)
+            sync.isActive = true
+            sync.requestRefresh(.signedIn)
+        }
         onChange?()
     }
 
@@ -106,7 +112,7 @@ final class AppModel {
     private func accountChanged(_ signedIn: AccountModel.SignedInAccount?) {
         calendars.reset()
         if let signedIn {
-            adoptAccountData(email: signedIn.email, claimingUnownedData: false)
+            adoptAccountData(email: signedIn.email, moment: .newSignIn)
             sync.isActive = true
             sync.requestRefresh(.signedIn)
         } else {
@@ -116,16 +122,45 @@ final class AppModel {
         onChange?()
     }
 
-    private func adoptAccountData(email: String?, claimingUnownedData: Bool) {
-        let owner = email ?? ""
-        let current = settings.accountDataOwner
-        let keep = current == owner || (current == nil && claimingUnownedData)
-        if !keep { forgetAccountData() }
-        settings.accountDataOwner = owner
+    private func adoptAccountData(email: String?, moment: AccountDataOwnership.Moment) {
+        let decision = AccountDataOwnership.decide(storedOwner: settings.accountDataOwner, email: email, moment: moment)
+        if !decision.keepsData { forgetAccountData() }
+        settings.accountDataOwner = decision.owner
     }
 
     private func forgetAccountData() {
         settings.watchedCalendarIDs = nil
         sync.clear()
+    }
+}
+
+enum AccountDataOwnership {
+    enum Moment {
+        case launchWithStoredSession
+        case newSignIn
+    }
+
+    struct Decision: Equatable {
+        var keepsData: Bool
+        var owner: String
+    }
+
+    static let unverifiedPrefix = "unverified:"
+
+    static func decide(storedOwner: String?, email: String?,
+                       moment: Moment, makeToken: () -> String = { UUID().uuidString }) -> Decision {
+        switch (moment, email) {
+        case (.newSignIn, nil):
+            return Decision(keepsData: false, owner: unverifiedPrefix + makeToken())
+        case (.newSignIn, let email?):
+            return Decision(keepsData: storedOwner == email, owner: email)
+        case (.launchWithStoredSession, nil):
+            guard let storedOwner, storedOwner.hasPrefix(unverifiedPrefix) else {
+                return Decision(keepsData: storedOwner == nil, owner: unverifiedPrefix + makeToken())
+            }
+            return Decision(keepsData: true, owner: storedOwner)
+        case (.launchWithStoredSession, let email?):
+            return Decision(keepsData: storedOwner == nil || storedOwner == email, owner: email)
+        }
     }
 }

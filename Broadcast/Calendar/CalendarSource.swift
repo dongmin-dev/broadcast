@@ -29,7 +29,22 @@ enum MeetingMapping {
         )
     }
 
+    struct Attributed: Equatable {
+        var meetings: [Meeting]
+        var calendarIDs: [Meeting.ID: Set<String>]
+
+        func keeping(calendars watched: Set<String>) -> Attributed {
+            let kept = meetings.filter { !(calendarIDs[$0.id] ?? []).isDisjoint(with: watched) }
+            let ids = Set(kept.map(\.id))
+            return Attributed(meetings: kept, calendarIDs: calendarIDs.filter { ids.contains($0.key) })
+        }
+    }
+
     static func meetings(from events: [GoogleCalendarEvent], primaryCalendarID: String?) -> [Meeting] {
+        attributed(from: events, primaryCalendarID: primaryCalendarID).meetings
+    }
+
+    static func attributed(from events: [GoogleCalendarEvent], primaryCalendarID: String?) -> Attributed {
         var order: [Meeting.ID] = []
         var copies: [Meeting.ID: [GoogleCalendarEvent]] = [:]
         for event in events.sorted(by: { ($0.start, $0.calendarID, $0.id) < ($1.start, $1.calendarID, $1.id) }) {
@@ -37,9 +52,10 @@ enum MeetingMapping {
             if copies[id] == nil { order.append(id) }
             copies[id, default: []].append(event)
         }
-        return order.compactMap { id in
+        let meetings = order.compactMap { id in
             copies[id].flatMap { merged($0, id: id, primaryCalendarID: primaryCalendarID) }
         }
+        return Attributed(meetings: meetings, calendarIDs: copies.mapValues { Set($0.map(\.calendarID)) })
     }
 
     static func occurrenceID(of event: GoogleCalendarEvent) -> Meeting.ID {

@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct SettingsActions {
@@ -58,6 +59,9 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .frame(width: 460, height: 540)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            loginItem.refresh()
+        }
         .task(id: account.isSignedIn) {
             loginItem.refresh()
             if account.isSignedIn { await calendars.load() }
@@ -91,7 +95,10 @@ private struct AccountRows: View {
             }
         case .signedIn(let email) where account.needsReauthentication:
             LabeledContent {
-                Button("Sign In Again") { actions.signIn() }
+                HStack {
+                    Button("Sign Out") { actions.signOut() }
+                    Button("Sign In Again") { actions.signIn() }
+                }
             } label: {
                 Text(email ?? "Signed in")
                 Text("Google no longer accepts this sign-in.")

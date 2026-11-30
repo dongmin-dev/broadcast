@@ -361,6 +361,35 @@ struct CalendarSyncTests {
         #expect(sync.problem == nil)
     }
 
+    @Test func deselectingACalendarDropsItsMeetingsEvenOffline() async {
+        settings.watchedCalendarIDs = ["me", "team"]
+        source.enqueueEvents(.success([
+            makeEvent("mine", calendarID: "me", title: "Mine", start: TestDates.date(9, 30)),
+            makeEvent("theirs", calendarID: "team", title: "Theirs", start: TestDates.date(9, 45)),
+            makeEvent("both", calendarID: "team", iCalUID: "both", title: "Both", start: TestDates.date(10, 0)),
+            makeEvent("both", calendarID: "me", iCalUID: "both", title: "Both", start: TestDates.date(10, 0)),
+        ]), .failure(.offline))
+        await refresh()
+        #expect(sync.meetings.map(\.title) == ["Mine", "Theirs", "Both"])
+
+        settings.watchedCalendarIDs = ["me"]
+        sync.calendarSelectionChanged()
+        #expect(sync.meetings.map(\.title) == ["Mine", "Both"])
+        await sync.finishPendingRefresh()
+        #expect(sync.problem == .offline)
+        #expect(sync.meetings.map(\.title) == ["Mine", "Both"])
+        #expect(settings.cachedMeetings.map(\.title) == ["Mine", "Both"])
+        #expect(storage.makeStore().cachedMeetingCalendars.count == 2)
+    }
+
+    @Test func cachedMeetingsWithoutCalendarsAreDroppedOnAChoiceChange() {
+        settings.cachedMeetings = [makeMeeting("old", start: TestDates.date(9, 30))]
+        let restarted = CalendarSync(source: source, settings: settings)
+        settings.watchedCalendarIDs = ["me"]
+        restarted.calendarSelectionChanged()
+        #expect(restarted.meetings.isEmpty)
+    }
+
     @Test func meetingsUseTheAccountsOwnCopy() async {
         settings.watchedCalendarIDs = ["me@example.com", "team"]
         sync.primaryCalendarID = { "me@example.com" }

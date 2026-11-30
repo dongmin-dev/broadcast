@@ -13,6 +13,7 @@ final class SettingsStore {
         static let hasCompletedOnboarding = "hasCompletedOnboarding"
         static let cachedMeetings = "cachedMeetings"
         static let accountDataOwner = "accountDataOwner"
+        static let cachedMeetingCalendars = "cachedMeetingCalendars"
         static let legacyAlarmsEnabled = "alarmsEnabled"
         static let legacyMutedDay = "alarmsMutedDay"
     }
@@ -28,6 +29,7 @@ final class SettingsStore {
     private var storedHasCompletedOnboarding: Bool
     private var storedCachedMeetings: [Meeting]
     private var storedAccountDataOwner: String?
+    private var storedCachedMeetingCalendars: [Meeting.ID: Set<String>]
 
     var alarmSettings: AlarmSettings {
         get { storedAlarmSettings }
@@ -88,6 +90,15 @@ final class SettingsStore {
         }
     }
 
+    var cachedMeetingCalendars: [Meeting.ID: Set<String>] {
+        get { storedCachedMeetingCalendars }
+        set {
+            guard newValue != storedCachedMeetingCalendars else { return }
+            storedCachedMeetingCalendars = newValue
+            store(newValue, forKey: Key.cachedMeetingCalendars)
+        }
+    }
+
     var accountDataOwner: String? {
         get { storedAccountDataOwner }
         set {
@@ -113,6 +124,8 @@ final class SettingsStore {
         storedCachedMeetings = (Self.load([StoredMeeting].self, from: defaults, key: Key.cachedMeetings) ?? [])
             .map(\.meeting)
         storedAccountDataOwner = defaults.string(forKey: Key.accountDataOwner)
+        storedCachedMeetingCalendars = Self.load([Meeting.ID: Set<String>].self, from: defaults,
+                                                 key: Key.cachedMeetingCalendars) ?? [:]
         if defaults.data(forKey: Key.alarmSettings) == nil { store(storedAlarmSettings, forKey: Key.alarmSettings) }
         defaults.removeObject(forKey: Key.legacyAlarmsEnabled)
         defaults.removeObject(forKey: Key.legacyMutedDay)

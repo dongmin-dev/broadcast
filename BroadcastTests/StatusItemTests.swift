@@ -110,3 +110,49 @@ private func whitePixels(_ rep: NSBitmapImageRep) -> Int {
     } }
     return count
 }
+
+@MainActor
+@Suite("Status item sizing")
+struct StatusItemSizingTests {
+    @Test func theItemGrowsBeforeTheCountdownIsDrawn() throws {
+        let surface = FakeStatusItemSurface()
+        let controller = StatusItemController(surface: surface, prefersSteady: { true })
+        let idleWidth = surface.length
+        surface.clear()
+
+        controller.display = StatusItemDisplay(text: "Standup in 0:20")
+
+        let grown = surface.length
+        #expect(grown > idleWidth)
+        #expect(surface.events == [.length(grown), .image(width: grown)])
+        #expect(surface.lastAccessibilityLabel == "Broadcast, Standup in 0:20")
+    }
+
+    @Test func theLengthAlwaysMatchesTheImage() {
+        let surface = FakeStatusItemSurface()
+        let controller = StatusItemController(surface: surface, prefersSteady: { true })
+        for display in [StatusItemDisplay(text: "Standup in 0:08", flash: .slow),
+                        StatusItemDisplay(text: "Standup is live!"), .idle] {
+            surface.clear()
+            controller.display = display
+            guard case .image(let width) = surface.events.last else {
+                Issue.record("no image shown")
+                continue
+            }
+            #expect(surface.length == ceil(width))
+            if let lengthIndex = surface.events.firstIndex(where: { if case .length = $0 { true } else { false } }) {
+                #expect(lengthIndex < surface.events.count - 1)
+            }
+        }
+    }
+
+    @Test func sameWidthUpdatesDoNotResize() {
+        let surface = FakeStatusItemSurface()
+        let controller = StatusItemController(surface: surface, prefersSteady: { true })
+        controller.display = StatusItemDisplay(text: "Standup in 0:20")
+        surface.clear()
+        controller.display = StatusItemDisplay(text: "Standup in 0:19")
+        #expect(surface.events.count == 1)
+    }
+}
+

@@ -266,4 +266,68 @@ struct AppModelTests {
         #expect(audio.volume == 0.3)
         #expect(storage.makeStore().volume == 0.3)
     }
+
+    @Test func signingOutForgetsMeetingsBeforeGoogleConfirmsRevocation() async {
+        session.isSignedIn = true
+        session.accountEmail = "me@example.com"
+        source.enqueueEvents(.success(todaysEvents))
+        let model = makeModel()
+        model.start()
+        await model.sync.finishPendingRefresh()
+        #expect(!model.sync.meetings.isEmpty)
+
+        var seenWhileRevoking: (meetings: Int, cached: Int, owner: String?)?
+        let storage = storage
+        session.whileRevokingAtGoogle = {
+            let relaunched = storage.makeStore()
+            seenWhileRevoking = (model.sync.meetings.count, relaunched.cachedMeetings.count, relaunched.accountDataOwner)
+        }
+        await model.signOut()
+        #expect(seenWhileRevoking?.meetings == 0)
+        #expect(seenWhileRevoking?.cached == 0)
+        #expect(seenWhileRevoking?.owner == nil)
+    }
+
+    @Test func aFailedLocalSignOutKeepsTheAccountWorking() async {
+        session.isSignedIn = true
+        session.accountEmail = "me@example.com"
+        session.signOutError = .keychain(-25300)
+        let model = makeModel()
+        model.settings.watchedCalendarIDs = ["me@example.com"]
+        model.start()
+        await model.sync.finishPendingRefresh()
+        source.enqueueEvents(.success(todaysEvents))
+        await model.signOut()
+        await model.sync.finishPendingRefresh()
+        #expect(model.account.isSignedIn)
+        #expect(model.settings.accountDataOwner == "me@example.com")
+        #expect(model.menuModel().meetings.map(\.title) == ["Standup"])
+    }
+
+    @Test func accountsWithoutAKnownEmailNeverShareData() async {
+        session.isSignedIn = true
+        session.accountEmail = nil
+        source.enqueueEvents(.success(todaysEvents))
+        let first = makeModel()
+        first.start()
+        await first.sync.finishPendingRefresh()
+        first.settings.watchedCalendarIDs = ["me@example.com"]
+        #expect(!first.sync.meetings.isEmpty)
+
+        let relaunchedSameSession = makeModel()
+        relaunchedSameSession.start()
+        #expect(!relaunchedSameSession.sync.meetings.isEmpty)
+        #expect(relaunchedSameSession.settings.watchedCalendarIDs == ["me@example.com"])
+        await relaunchedSameSession.sync.finishPendingRefresh()
+
+        session.expireSession()
+        let relaunched = makeModel()
+        relaunched.start()
+        session.signInResult = .success(nil)
+        source.enqueueEvents(.failure(.offline))
+        await relaunched.account.signIn()
+        #expect(relaunched.sync.meetings.isEmpty)
+        #expect(relaunched.settings.cachedMeetings.isEmpty)
+        #expect(relaunched.settings.watchedCalendarIDs == nil)
+    }
 }

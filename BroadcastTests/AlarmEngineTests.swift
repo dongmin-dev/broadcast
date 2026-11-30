@@ -418,4 +418,17 @@ struct AlarmEngineTests {
         #expect(StatusItemDisplay.Flash(FlashStyle.slow) == .slow)
         #expect(StatusItemDisplay.Flash(FlashStyle.fast) == .fast)
     }
+
+    @Test func aMeetingMovedIntoItsRingOutWindowStopsTheCountdownTune() {
+        at(50)
+        engine.setMeetings([standup])
+        var moved = standup
+        moved.start = clock.now.addingTimeInterval(-2)
+        moved.end = moved.start.addingTimeInterval(1800)
+        engine.setMeetings([moved])
+        #expect(audio.stops == 1)
+        #expect(!engine.isPlaying)
+        advance(1)
+        #expect(audio.plays.count == 1)
+    }
 }

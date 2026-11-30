@@ -86,9 +86,11 @@ at Login. The Dock icon shows only while one of these windows is open.
   whichever copies are watched, so snoozes stick. When a fetch fails, the last good list stays in use
   (it is also cached across launches) and the menu shows one quiet line: Offline, Can’t
   Update Calendar, or Sign In to Google Calendar…. If Google rejects a session that
-  is still stored, that line and Settings offer Sign In Again. Cached meetings and the
-  calendar choice belong to one Google account; signing in as another account discards
-  them.
+  is still stored, that line and Settings offer Sign In Again (Settings keeps Sign Out
+  too). Cached meetings and the calendar choice belong to one Google account; signing in
+  as another account, or as an account whose email cannot be read, discards them, and
+  Sign Out discards them before waiting for Google to revoke the token. Deselecting a
+  calendar removes its meetings at once, even offline.
 - **Alarm.** `AlarmEngine` asks `AlarmPlanner` what to show and play, using the tune's
   measured final beat and its length. Playback starts ahead by the output latency
   (Bluetooth included), so the beat is *heard* on the start. While the tune plays, the

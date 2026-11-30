@@ -1,3 +1,4 @@
+import AppKit
 import BroadcastCore
 import Foundation
 import GoogleCalendarKit
@@ -140,8 +141,9 @@ final class FakeAccountSession: GoogleAccountSession {
     var isSignedIn = false
     var accountEmail: String?
     var isSigningIn = false
-    var signInResult: Result<String, GoogleCalendarError> = .success("me@example.com")
+    var signInResult: Result<String?, GoogleCalendarError> = .success("me@example.com")
     var signOutError: GoogleCalendarError?
+    var whileRevokingAtGoogle: (@MainActor () async -> Void)?
     var signInCalls = 0
 
     func signIn() async throws {
@@ -152,9 +154,10 @@ final class FakeAccountSession: GoogleAccountSession {
     }
 
     func signOut() async throws {
+        if let signOutError { throw signOutError }
         isSignedIn = false
         accountEmail = nil
-        if let signOutError { throw signOutError }
+        await whileRevokingAtGoogle?()
     }
 
     func expireSession() {
@@ -205,4 +208,31 @@ final class FakeLoginItemService: LoginItemService {
 func calendar(_ id: String, _ name: String, primary: Bool = false, selected: Bool = true,
               hidden: Bool = false) -> GoogleCalendar {
     GoogleCalendar(id: id, name: name, colorHex: "#4285f4", isPrimary: primary, isSelected: selected, isHidden: hidden)
+}
+
+@MainActor
+final class FakeStatusItemSurface: StatusItemSurface {
+    enum Event: Equatable {
+        case length(CGFloat)
+        case image(width: CGFloat)
+    }
+
+    private(set) var events: [Event] = []
+    private(set) var lastAccessibilityLabel: String?
+    private var storedLength: CGFloat = -1
+
+    var length: CGFloat {
+        get { storedLength }
+        set {
+            storedLength = newValue
+            events.append(.length(newValue))
+        }
+    }
+
+    func show(_ image: NSImage, accessibilityLabel: String, toolTip: String?) {
+        events.append(.image(width: image.size.width))
+        lastAccessibilityLabel = accessibilityLabel
+    }
+
+    func clear() { events = [] }
 }

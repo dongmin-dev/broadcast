@@ -123,7 +123,14 @@ final class CalendarSync {
 
     func calendarSelectionChanged() {
         generation += 1
+        if let watched = settings.watchedCalendarIDs {
+            replaceMeetings(currentAttributed.keeping(calendars: watched))
+        }
         requestRefresh(.calendarsChanged)
+    }
+
+    private var currentAttributed: MeetingMapping.Attributed {
+        MeetingMapping.Attributed(meetings: meetings, calendarIDs: settings.cachedMeetingCalendars)
     }
 
     func clear() {
@@ -131,7 +138,7 @@ final class CalendarSync {
         lastSynced = nil
         lastAttempt = nil
         setProblem(nil)
-        replaceMeetings([])
+        replaceMeetings(MeetingMapping.Attributed(meetings: [], calendarIDs: [:]))
     }
 
     private func sync(from source: any CalendarSource) async {
@@ -146,7 +153,7 @@ final class CalendarSync {
             guard generation == self.generation, isActive else { return }
             lastSynced = startedAt
             setProblem(nil)
-            replaceMeetings(MeetingMapping.meetings(from: events, primaryCalendarID: primaryCalendarID()))
+            replaceMeetings(MeetingMapping.attributed(from: events, primaryCalendarID: primaryCalendarID()))
         } catch {
             guard generation == self.generation, isActive, GoogleErrorText.shouldShow(error) else { return }
             setProblem(SyncProblem(error))
@@ -171,8 +178,10 @@ final class CalendarSync {
         }
     }
 
-    private func replaceMeetings(_ new: [Meeting]) {
+    private func replaceMeetings(_ attributed: MeetingMapping.Attributed) {
+        let new = attributed.meetings
         settings.cachedMeetings = new
+        settings.cachedMeetingCalendars = attributed.calendarIDs
         guard new != meetings else { return }
         meetings = new
         onMeetingsChange?(new)

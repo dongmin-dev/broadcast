@@ -178,7 +178,7 @@ final class AlarmEngine {
             }
         }
 
-        apply(result.audio, wallNow: wallNow)
+        apply(result.audio, wallNow: wallNow, clockNow: clockNow)
         scheduleNextEvaluation(after: result, clockNow: clockNow, wallNow: wallNow)
         publish(StatusItemDisplay(text: result.text, flash: StatusItemDisplay.Flash(result.flash), indicator: indicator))
     }
@@ -211,7 +211,7 @@ final class AlarmEngine {
         return audioNow
     }
 
-    private func apply(_ command: AudioCommand, wallNow: Date) {
+    private func apply(_ command: AudioCommand, wallNow: Date, clockNow: Date) {
         switch command {
         case .none:
             if let playback, let audio, audio.isPlaying, !mayRingOut(playback, wallNow: wallNow) { audio.stop() }
@@ -222,8 +222,20 @@ final class AlarmEngine {
             startPlayback(meetingID: id, audibleOffset: offset)
         case .keepPlaying(let id):
             if let stopped = userStoppedMeetingID, stopped != id { userStoppedMeetingID = nil }
+            if stopCountdownThatMissedItsBeat(meetingID: id, clockNow: clockNow) { return }
             resyncIfDrifted(meetingID: id, wallNow: wallNow)
         }
+    }
+
+    private func stopCountdownThatMissedItsBeat(meetingID: Meeting.ID, clockNow: Date) -> Bool {
+        guard let audio, audio.isPlaying, let current = playback, current.meeting.id == meetingID,
+              let meeting = currentMeeting(of: current), meeting.start <= clockNow
+        else { return false }
+        let reachedFinalBeat = heardPosition(of: audio, since: current) + Self.finalBeatTolerance >= audio.finalBeatOffset
+        guard !reachedFinalBeat else { return false }
+        audio.stop()
+        playback = nil
+        return true
     }
 
     private func startPlayback(meetingID: Meeting.ID, audibleOffset: TimeInterval) {

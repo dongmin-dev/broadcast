@@ -237,6 +237,18 @@ struct LoginItemModelTests {
         #expect(model.needsApproval)
     }
 
+    @Test func refreshPicksUpApprovalGivenInSystemSettings() {
+        let service = FakeLoginItemService()
+        service.statusAfterRegister = .requiresApproval
+        let model = LoginItemModel(service: service)
+        model.setEnabled(true)
+        #expect(model.needsApproval)
+        service.status = .enabled
+        model.refresh()
+        #expect(!model.needsApproval)
+        #expect(model.isEnabled)
+    }
+
     @Test func registrationErrorsAreShown() {
         let service = FakeLoginItemService()
         service.registerError = Failure()
@@ -341,3 +353,36 @@ struct NetworkReturnTests {
         #expect(!SystemEventMonitor.becameAvailable(previously: true, now: false))
     }
 }
+
+@Suite("Account data ownership")
+struct AccountDataOwnershipTests {
+    typealias Ownership = AccountDataOwnership
+
+    func decide(_ stored: String?, _ email: String?, _ moment: Ownership.Moment) -> Ownership.Decision {
+        Ownership.decide(storedOwner: stored, email: email, moment: moment, makeToken: { "T" })
+    }
+
+    @Test func knownEmailsMatchOnlyThemselves() {
+        #expect(decide("a@x.com", "a@x.com", .newSignIn) == .init(keepsData: true, owner: "a@x.com"))
+        #expect(decide("a@x.com", "b@x.com", .newSignIn) == .init(keepsData: false, owner: "b@x.com"))
+        #expect(decide(nil, "a@x.com", .newSignIn) == .init(keepsData: false, owner: "a@x.com"))
+        #expect(decide("unverified:T0", "a@x.com", .newSignIn).keepsData == false)
+    }
+
+    @Test func anUnknownEmailNeverMatchesOnSignIn() {
+        #expect(decide("unverified:T0", nil, .newSignIn) == .init(keepsData: false, owner: "unverified:T"))
+        #expect(decide("a@x.com", nil, .newSignIn).keepsData == false)
+        #expect(decide("", nil, .newSignIn).keepsData == false)
+    }
+
+    @Test func aStoredSessionAtLaunchKeepsItsOwnData() {
+        #expect(decide("a@x.com", "a@x.com", .launchWithStoredSession).keepsData)
+        #expect(decide(nil, "a@x.com", .launchWithStoredSession) == .init(keepsData: true, owner: "a@x.com"))
+        #expect(decide("unverified:T0", nil, .launchWithStoredSession) == .init(keepsData: true, owner: "unverified:T0"))
+        #expect(decide(nil, nil, .launchWithStoredSession) == .init(keepsData: true, owner: "unverified:T"))
+        #expect(!decide("b@x.com", "a@x.com", .launchWithStoredSession).keepsData)
+        #expect(!decide("a@x.com", nil, .launchWithStoredSession).keepsData)
+        #expect(!decide("", nil, .launchWithStoredSession).keepsData)
+    }
+}
+
