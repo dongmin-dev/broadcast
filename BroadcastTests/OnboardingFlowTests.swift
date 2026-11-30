@@ -125,6 +125,25 @@ struct OnboardingFlowTests {
         #expect(flow.step == .done)
     }
 
+    @Test func losingTheSessionReturnsAnOpenFlowToSignIn() async {
+        let flow = makeFlow()
+        flow.goForward()
+        await flow.signIn()
+        #expect(flow.step == .calendars)
+        session.expireSession()
+        account.reload()
+        calendars.reset()
+        flow.sessionEnded()
+        #expect(flow.step == .signIn)
+        #expect(!flow.canContinue)
+    }
+
+    @Test func losingTheSessionLeavesWelcomeAlone() {
+        let flow = makeFlow()
+        flow.sessionEnded()
+        #expect(flow.step == .welcome)
+    }
+
     @Test func reopeningWhileSignedInStartsAtWelcome() {
         #expect(OnboardingFlow.initialStep(hasCompletedOnboarding: true, account: .signedIn(email: nil)) == .welcome)
         #expect(OnboardingFlow.initialStep(hasCompletedOnboarding: false, account: .signedOut) == .welcome)

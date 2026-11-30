@@ -84,6 +84,10 @@ struct AppModelTests {
         flow.playTest()
         #expect(model.engine.display.text == "Test Alarm in 0:10")
         model.engine.stopSound()
+        #expect(!model.engine.isPlaying)
+        #expect(model.engine.display.text == "Test Alarm in 0:10")
+        clock.advance(AlarmEngine.testAlarmCountdown + AlarmEngine.minimumTestRingOut)
+        timer.fire()
         #expect(model.engine.display == .idle)
         flow.goForward()
         flow.goForward()
@@ -302,6 +306,119 @@ struct AppModelTests {
         #expect(model.account.isSignedIn)
         #expect(model.settings.accountDataOwner == "me@example.com")
         #expect(model.menuModel().meetings.map(\.title) == ["Standup"])
+    }
+
+    @Test func aFailedLocalSignOutKeepsTheCalendarChoiceSnoozesAndMeetingsEvenOffline() async throws {
+        session.isSignedIn = true
+        session.accountEmail = "me@example.com"
+        session.signOutError = .keychain(-25300)
+        source.enqueueEvents(.success(todaysEvents))
+        let model = makeModel()
+        model.settings.watchedCalendarIDs = ["me@example.com", "team"]
+        model.start()
+        await model.sync.finishPendingRefresh()
+        let standup = try #require(model.menuModel().meetings.first)
+        model.engine.toggleSnooze(meetingID: standup.id)
+        source.enqueueEvents(.failure(.offline))
+        await model.signOut()
+        #expect(model.settings.watchedCalendarIDs == ["me@example.com", "team"])
+        #expect(model.settings.alarmSettings.isSnoozed(standup.id))
+        #expect(model.sync.meetings.map(\.title).contains("Standup"))
+        await model.sync.finishPendingRefresh()
+        #expect(source.eventsRequests.last?.calendarIDs == ["me@example.com", "team"])
+        #expect(model.menuModel().meetings.first?.isSnoozed == true)
+    }
+
+    @Test func aRefreshWhileAnotherAccountIsSigningInNeverReachesTheOldAccountsCache() async {
+        session.isSignedIn = true
+        session.accountEmail = "a@example.com"
+        source.setCalendars(.success([calendar("a@example.com", "A", primary: true)]))
+        source.enqueueEvents(.success([makeEvent("a", calendarID: "a@example.com", title: "A's Meeting",
+                                                 start: standupStart)]))
+        let model = makeModel()
+        model.start()
+        await model.sync.finishPendingRefresh()
+        #expect(model.settings.cachedMeetings.map(\.title) == ["A's Meeting"])
+
+        source.enqueueEvents(.success([makeEvent("b", calendarID: "b@example.com", title: "B's Meeting",
+                                                 start: standupStart)]))
+        session.signInResult = .success("b@example.com")
+        var requestsWhileSigningIn = 0
+        let source = source
+        session.afterInstallingNewAccount = {
+            model.handle(.didWake)
+            model.handle(.networkAvailable)
+            await model.sync.finishPendingRefresh()
+            requestsWhileSigningIn = source.eventsRequests.count - 1
+            #expect(model.settings.cachedMeetings.map(\.title) == ["A's Meeting"])
+            #expect(model.settings.accountDataOwner == "a@example.com")
+        }
+        await model.account.signIn()
+        #expect(requestsWhileSigningIn == 0)
+        await model.sync.finishPendingRefresh()
+        #expect(model.settings.accountDataOwner == "b@example.com")
+        #expect(model.settings.cachedMeetings.map(\.title) == ["B's Meeting"])
+    }
+
+    @Test func aCancelledSignInResumesSyncingTheCurrentAccount() async {
+        session.isSignedIn = true
+        session.accountEmail = "me@example.com"
+        let model = makeModel()
+        model.settings.watchedCalendarIDs = ["me@example.com"]
+        model.start()
+        await model.sync.finishPendingRefresh()
+        let before = source.eventsRequests.count
+        session.signInResult = .failure(.signInCancelled)
+        await model.account.signIn()
+        await model.sync.finishPendingRefresh()
+        #expect(source.eventsRequests.count == before + 1)
+        model.handle(.didWake)
+        await model.sync.finishPendingRefresh()
+        #expect(source.eventsRequests.count == before + 2)
+    }
+
+    @Test func aSessionRejectedAgainAfterSigningInAgainStillOffersSignInAgain() async {
+        session.isSignedIn = true
+        session.accountEmail = "me@example.com"
+        let model = makeModel()
+        model.settings.watchedCalendarIDs = ["me@example.com"]
+        source.enqueueEvents(.failure(.unauthorized))
+        model.start()
+        await model.sync.finishPendingRefresh()
+        #expect(model.account.needsReauthentication)
+
+        source.enqueueEvents(.failure(.unauthorized))
+        await model.account.signIn()
+        await model.sync.finishPendingRefresh()
+        #expect(model.account.needsReauthentication)
+        #expect(model.menuModel().notice == .signedOut)
+        #expect(OnboardingFlow.initialStep(hasCompletedOnboarding: true, account: model.account.status,
+                                           needsReauthentication: model.account.needsReauthentication) == .signIn)
+    }
+
+    @Test func anotherAccountStartsWithoutTheOldAccountsSnoozesAndDecisions() async throws {
+        session.isSignedIn = true
+        session.accountEmail = "a@example.com"
+        source.enqueueEvents(.success(todaysEvents))
+        let model = makeModel()
+        model.start()
+        await model.sync.finishPendingRefresh()
+        let standup = try #require(model.menuModel().meetings.first)
+        clock.now = standupStart.addingTimeInterval(-30)
+        model.engine.evaluate()
+        #expect(model.settings.plannerState.decision(for: standup.id) == .sound)
+        model.engine.toggleSnooze(meetingID: standup.id)
+        model.engine.setMutedForRestOfToday(true)
+        model.setVolume(0.4)
+
+        session.signInResult = .success("b@example.com")
+        source.enqueueEvents(.success(todaysEvents))
+        await model.account.signIn()
+        #expect(!model.settings.alarmSettings.isSnoozed(standup.id))
+        #expect(model.settings.plannerState == AlarmPlannerState())
+        #expect(model.settings.alarmSettings.alarmsEnabled)
+        #expect(model.engine.isMutedForToday)
+        #expect(model.settings.volume == 0.4)
     }
 
     @Test func accountsWithoutAKnownEmailNeverShareData() async {

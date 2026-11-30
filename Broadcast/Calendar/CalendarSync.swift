@@ -24,6 +24,11 @@ final class CalendarSync {
 
     struct Superseded: Error {}
 
+    struct Snapshot: Equatable {
+        var attributed: MeetingMapping.Attributed
+        var lastSynced: Date?
+    }
+
     nonisolated static let monotonicOrigin = ContinuousClock.now
     nonisolated static func monotonicSeconds() -> TimeInterval {
         let elapsed = monotonicOrigin.duration(to: .now)
@@ -51,6 +56,11 @@ final class CalendarSync {
             guard !isActive else { return }
             generation += 1
             setProblem(nil)
+        }
+    }
+    @ObservationIgnored var isSuspended = false {
+        didSet {
+            if isSuspended { generation += 1 }
         }
     }
     @ObservationIgnored var onMeetingsChange: (@MainActor ([Meeting]) -> Void)?
@@ -88,7 +98,7 @@ final class CalendarSync {
 
     @discardableResult
     func requestRefresh(_ reason: Reason) -> Task<Void, Never>? {
-        guard isActive, let source else { return nil }
+        guard isActive, !isSuspended, let source else { return nil }
         guard Self.shouldRefresh(for: reason, lastAttempt: lastAttempt, now: monotonicNow()) else { return running }
         if let running {
             rerunRequested = true
@@ -130,7 +140,17 @@ final class CalendarSync {
     }
 
     private var currentAttributed: MeetingMapping.Attributed {
-        MeetingMapping.Attributed(meetings: meetings, calendarIDs: settings.cachedMeetingCalendars)
+        MeetingMapping.Attributed(meetings: meetings, copies: settings.cachedMeetingCopies)
+    }
+
+    var snapshot: Snapshot {
+        Snapshot(attributed: currentAttributed, lastSynced: lastSynced)
+    }
+
+    func restore(_ snapshot: Snapshot) {
+        generation += 1
+        lastSynced = snapshot.lastSynced
+        replaceMeetings(snapshot.attributed)
     }
 
     func clear() {
@@ -138,7 +158,11 @@ final class CalendarSync {
         lastSynced = nil
         lastAttempt = nil
         setProblem(nil)
-        replaceMeetings(MeetingMapping.Attributed(meetings: [], calendarIDs: [:]))
+        replaceMeetings(.empty)
+    }
+
+    func forgetProblem() {
+        setProblem(nil)
     }
 
     private func sync(from source: any CalendarSource) async {
@@ -150,14 +174,21 @@ final class CalendarSync {
         let window = SyncWindow(now: startedAt, calendar: calendar())
         do {
             let events = try await fetchEvents(from: source, in: window, generation: generation, retriesLeft: 1)
+            let primary = await primaryCalendarID(from: source, for: events)
             guard generation == self.generation, isActive else { return }
             lastSynced = startedAt
             setProblem(nil)
-            replaceMeetings(MeetingMapping.attributed(from: events, primaryCalendarID: primaryCalendarID()))
+            replaceMeetings(MeetingMapping.attributed(from: events, primaryCalendarID: primary))
         } catch {
             guard generation == self.generation, isActive, GoogleErrorText.shouldShow(error) else { return }
             setProblem(SyncProblem(error))
         }
+    }
+
+    private func primaryCalendarID(from source: any CalendarSource, for events: [GoogleCalendarEvent]) async -> String? {
+        if let known = primaryCalendarID() { return known }
+        guard Set(events.map(\.calendarID)).count > 1 else { return nil }
+        return try? await source.calendars().first(where: \.isPrimary)?.id
     }
 
     private func fetchEvents(from source: any CalendarSource, in window: SyncWindow, generation: Int,
@@ -181,7 +212,7 @@ final class CalendarSync {
     private func replaceMeetings(_ attributed: MeetingMapping.Attributed) {
         let new = attributed.meetings
         settings.cachedMeetings = new
-        settings.cachedMeetingCalendars = attributed.calendarIDs
+        settings.cachedMeetingCopies = attributed.copies
         guard new != meetings else { return }
         meetings = new
         onMeetingsChange?(new)

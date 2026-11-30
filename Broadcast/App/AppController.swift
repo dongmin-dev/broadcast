@@ -11,6 +11,7 @@ final class AppController {
     private var statusItem: StatusItemController?
     private var menuController: StatusMenuController?
     private var systemEvents: SystemEventMonitor?
+    private weak var onboardingFlow: OnboardingFlow?
 
     init(defaults: UserDefaults = .standard, bundle: Bundle = .main) {
         var loadedAudio: AudioPlayer?
@@ -46,7 +47,10 @@ final class AppController {
         statusItem = StatusItemController(menu: menuController.menu)
 
         model.onChange = { [weak self] in self?.refreshUI() }
-        model.onSignInNeeded = { [weak self] in self?.windows.open(.onboarding) }
+        model.onSignInNeeded = { [weak self] in
+            self?.onboardingFlow?.sessionEnded()
+            self?.windows.open(.onboarding)
+        }
         systemEvents = SystemEventMonitor { [weak self] event in self?.handle(event) }
         model.sync.startPeriodicRefresh()
         model.start()
@@ -74,6 +78,7 @@ final class AppController {
                 finalBeatOffset: model.engine.finalBeatOffset,
                 playTestAlarm: { model.engine.startTestAlarm() },
                 onFinish: { [weak self] in self?.windows.close(.onboarding) })
+            onboardingFlow = flow
             return WindowCoordinator.makeWindow(for: kind, content: OnboardingView(flow: flow))
         case .settings:
             var actions = SettingsActions()

@@ -39,6 +39,8 @@ final class AppModel {
         sync.onProblemChange = { [weak self] problem in self?.syncProblemChanged(problem) }
         sync.primaryCalendarID = { [weak self] in self?.account.email }
         account.onAccountChange = { [weak self] account in self?.accountChanged(account) }
+        account.onSignInWillStart = { [weak self] in self?.sync.isSuspended = true }
+        account.onSignInDidEnd = { [weak self] succeeded in self?.signInEnded(succeeded: succeeded) }
         calendars.onChange = { [weak self] in self?.sync.calendarSelectionChanged() }
 
         if account.isSignedIn { adoptAccountData(email: account.email, moment: .launchWithStoredSession) }
@@ -77,13 +79,14 @@ final class AppModel {
     }
 
     func signOut() async {
+        let kept = currentAccountData
         sync.isActive = false
         forgetAccountData()
         settings.accountDataOwner = nil
         onChange?()
         await account.signOut()
         if account.isSignedIn {
-            adoptAccountData(email: account.email, moment: .newSignIn)
+            restore(kept)
             sync.isActive = true
             sync.requestRefresh(.signedIn)
         }
@@ -98,6 +101,12 @@ final class AppModel {
     private func meetingsChanged(_ meetings: [Meeting]) {
         engine.setMeetings(meetings)
         onChange?()
+    }
+
+    private func signInEnded(succeeded: Bool) {
+        if succeeded { sync.forgetProblem() }
+        sync.isSuspended = false
+        sync.requestRefresh(.signedIn)
     }
 
     private func syncProblemChanged(_ problem: SyncProblem?) {
@@ -128,8 +137,32 @@ final class AppModel {
         settings.accountDataOwner = decision.owner
     }
 
+    private struct AccountData {
+        var owner: String?
+        var watchedCalendarIDs: Set<String>?
+        var snoozedMeetingIDs: Set<Meeting.ID>
+        var plannerState: AlarmPlannerState
+        var calendarCache: CalendarSync.Snapshot
+    }
+
+    private var currentAccountData: AccountData {
+        AccountData(owner: settings.accountDataOwner, watchedCalendarIDs: settings.watchedCalendarIDs,
+                    snoozedMeetingIDs: settings.alarmSettings.snoozedMeetingIDs, plannerState: settings.plannerState,
+                    calendarCache: sync.snapshot)
+    }
+
+    private func restore(_ data: AccountData) {
+        settings.accountDataOwner = data.owner
+        settings.watchedCalendarIDs = data.watchedCalendarIDs
+        settings.alarmSettings.snoozedMeetingIDs = data.snoozedMeetingIDs
+        settings.plannerState = data.plannerState
+        sync.restore(data.calendarCache)
+    }
+
     private func forgetAccountData() {
         settings.watchedCalendarIDs = nil
+        settings.alarmSettings.snoozedMeetingIDs = []
+        settings.plannerState = AlarmPlannerState()
         sync.clear()
     }
 }

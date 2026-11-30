@@ -144,6 +144,7 @@ final class FakeAccountSession: GoogleAccountSession {
     var signInResult: Result<String?, GoogleCalendarError> = .success("me@example.com")
     var signOutError: GoogleCalendarError?
     var whileRevokingAtGoogle: (@MainActor () async -> Void)?
+    var afterInstallingNewAccount: (@MainActor () async -> Void)?
     var signInCalls = 0
 
     func signIn() async throws {
@@ -151,6 +152,7 @@ final class FakeAccountSession: GoogleAccountSession {
         let email = try signInResult.get()
         isSignedIn = true
         accountEmail = email
+        await afterInstallingNewAccount?()
     }
 
     func signOut() async throws {

@@ -39,6 +39,8 @@ final class AccountModel {
     @ObservationIgnored private let session: (any GoogleAccountSession)?
     @ObservationIgnored private var reportedAccount: SignedInAccount?
     @ObservationIgnored var onAccountChange: (@MainActor (_ account: SignedInAccount?) -> Void)?
+    @ObservationIgnored var onSignInWillStart: (@MainActor () -> Void)?
+    @ObservationIgnored var onSignInDidEnd: (@MainActor (_ succeeded: Bool) -> Void)?
 
     struct SignedInAccount: Equatable {
         var email: String?
@@ -65,6 +67,7 @@ final class AccountModel {
         guard let session, status != .signingIn else { return }
         errorMessage = nil
         status = .signingIn
+        onSignInWillStart?()
         var succeeded = false
         do {
             try await session.signIn()
@@ -75,6 +78,7 @@ final class AccountModel {
         let wasRejected = needsReauthentication
         if succeeded { needsReauthentication = false }
         reload(reportEvenIfUnchanged: succeeded && wasRejected)
+        onSignInDidEnd?(succeeded)
     }
 
     func sessionWasRejected() {

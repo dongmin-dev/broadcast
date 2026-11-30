@@ -88,9 +88,12 @@ at Login. The Dock icon shows only while one of these windows is open.
   Update Calendar, or Sign In to Google Calendar…. If Google rejects a session that
   is still stored, that line and Settings offer Sign In Again (Settings keeps Sign Out
   too). Cached meetings and the calendar choice belong to one Google account; signing in
-  as another account, or as an account whose email cannot be read, discards them, and
-  Sign Out discards them before waiting for Google to revoke the token. Deselecting a
-  calendar removes its meetings at once, even offline.
+  as another account, or as an account whose email cannot be read, discards them along
+  with snoozes and per-meeting alarm decisions (Alarms Off, today's mute and volume
+  stay). Sign Out discards them before waiting for Google to revoke the token, and
+  puts them back if the Keychain refuses to remove the sign-in. Syncing pauses while a
+  sign-in is in progress. Deselecting a calendar rebuilds its meetings from the copies
+  still watched, at once and even offline.
 - **Alarm.** `AlarmEngine` asks `AlarmPlanner` what to show and play, using the tune's
   measured final beat and its length. Playback starts ahead by the output latency
   (Bluetooth included), so the beat is *heard* on the start. While the tune plays, the
@@ -106,7 +109,8 @@ at Login. The Dock icon shows only while one of these windows is open.
   - back-to-back (another meeting still running): `Retro in 12 seconds...`, no sound,
     no red
   - snoozed meetings, muted for the rest of today, and alarms off produce nothing
-  - Stop Sound stops the tune only; the countdown carries on
+  - Stop Sound stops the tune only; the countdown, red flash and “is live!” carry on,
+    for the test alarm and the demo too
 - **Menu.** The rest of today's meetings that have an online link, each with Join
   Meeting and Snooze Alarm (per occurrence), plus Mute Alarms for the Rest of Today
   (stored as an expiry at the next local midnight) and Turn Alarms Off/On.

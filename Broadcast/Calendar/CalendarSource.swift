@@ -29,14 +29,35 @@ enum MeetingMapping {
         )
     }
 
+    struct CalendarCopy: Codable, Equatable {
+        var calendarID: String
+        var isPrimary: Bool
+        var stored: StoredMeeting
+
+        init(calendarID: String, isPrimary: Bool, meeting: Meeting) {
+            self.calendarID = calendarID
+            self.isPrimary = isPrimary
+            stored = StoredMeeting(meeting)
+        }
+
+        var meeting: Meeting { stored.meeting }
+    }
+
     struct Attributed: Equatable {
         var meetings: [Meeting]
-        var calendarIDs: [Meeting.ID: Set<String>]
+        var copies: [Meeting.ID: [CalendarCopy]]
+
+        static let empty = Attributed(meetings: [], copies: [:])
 
         func keeping(calendars watched: Set<String>) -> Attributed {
-            let kept = meetings.filter { !(calendarIDs[$0.id] ?? []).isDisjoint(with: watched) }
-            let ids = Set(kept.map(\.id))
-            return Attributed(meetings: kept, calendarIDs: calendarIDs.filter { ids.contains($0.key) })
+            var keptCopies: [Meeting.ID: [CalendarCopy]] = [:]
+            let kept = meetings.compactMap { meeting -> Meeting? in
+                let remaining = (copies[meeting.id] ?? []).filter { watched.contains($0.calendarID) }
+                guard let merged = MeetingMapping.merged(remaining, id: meeting.id) else { return nil }
+                keptCopies[meeting.id] = remaining
+                return merged
+            }
+            return Attributed(meetings: kept, copies: keptCopies)
         }
     }
 
@@ -46,20 +67,20 @@ enum MeetingMapping {
 
     static func attributed(from events: [GoogleCalendarEvent], primaryCalendarID: String?) -> Attributed {
         var order: [Meeting.ID] = []
-        var copies: [Meeting.ID: [GoogleCalendarEvent]] = [:]
+        var copies: [Meeting.ID: [CalendarCopy]] = [:]
         for event in events.sorted(by: { ($0.start, $0.calendarID, $0.id) < ($1.start, $1.calendarID, $1.id) }) {
             let id = occurrenceID(of: event)
             if copies[id] == nil { order.append(id) }
-            copies[id, default: []].append(event)
+            copies[id, default: []].append(
+                CalendarCopy(calendarID: event.calendarID, isPrimary: event.calendarID == primaryCalendarID,
+                             meeting: meeting(from: event)))
         }
-        let meetings = order.compactMap { id in
-            copies[id].flatMap { merged($0, id: id, primaryCalendarID: primaryCalendarID) }
-        }
-        return Attributed(meetings: meetings, calendarIDs: copies.mapValues { Set($0.map(\.calendarID)) })
+        let meetings = order.compactMap { id in copies[id].flatMap { merged($0, id: id) } }
+        return Attributed(meetings: meetings, copies: copies)
     }
 
     static func occurrenceID(of event: GoogleCalendarEvent) -> Meeting.ID {
-        guard let uid = event.iCalUID else { return "event/" + escaped(event.eventID) }
+        guard let uid = event.iCalUID else { return "event/" + escaped(event.id) }
         guard let series = event.recurringEventID else { return escaped(uid) + "/" }
         let instancePrefix = series + "_"
         let instance = event.eventID.hasPrefix(instancePrefix)
@@ -68,13 +89,12 @@ enum MeetingMapping {
         return escaped(uid) + "/" + escaped(instance)
     }
 
-    private static func merged(_ copies: [GoogleCalendarEvent], id: Meeting.ID, primaryCalendarID: String?) -> Meeting? {
+    static func merged(_ copies: [CalendarCopy], id: Meeting.ID) -> Meeting? {
         guard let first = copies.first else { return nil }
-        let own = copies.first { $0.calendarID == primaryCalendarID } ?? first
-        var meeting = meeting(from: own)
+        let own = copies.first(where: \.isPrimary) ?? first
+        var meeting = own.meeting
         meeting.id = id
-        if meeting.meetingLink == nil,
-           let link = copies.lazy.compactMap({ Self.meeting(from: $0).meetingLink }).first {
+        if meeting.meetingLink == nil, let link = copies.lazy.compactMap(\.meeting.meetingLink).first {
             meeting.conferenceURL = link
         }
         return meeting

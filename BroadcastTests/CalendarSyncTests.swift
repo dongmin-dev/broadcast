@@ -379,7 +379,103 @@ struct CalendarSyncTests {
         #expect(sync.problem == .offline)
         #expect(sync.meetings.map(\.title) == ["Mine", "Both"])
         #expect(settings.cachedMeetings.map(\.title) == ["Mine", "Both"])
-        #expect(storage.makeStore().cachedMeetingCalendars.count == 2)
+        #expect(storage.makeStore().cachedMeetingCopies.count == 2)
+    }
+
+    @Test func deselectingTheCalendarThatGaveTheLinkRebuildsTheMeetingOffline() async {
+        settings.watchedCalendarIDs = ["me", "team"]
+        sync.primaryCalendarID = { "me" }
+        source.enqueueEvents(.success([
+            makeEvent("x", calendarID: "me", iCalUID: "u", title: "Sync", start: TestDates.date(10, 0),
+                      conferenceURL: nil),
+            makeEvent("x", calendarID: "team", iCalUID: "u", title: "Sync", start: TestDates.date(10, 0)),
+        ]), .failure(.offline))
+        await refresh()
+        #expect(sync.meetings.first?.meetingLink != nil)
+
+        settings.watchedCalendarIDs = ["me"]
+        sync.calendarSelectionChanged()
+        #expect(sync.meetings.map(\.title) == ["Sync"])
+        #expect(sync.meetings.first?.meetingLink == nil)
+        let restarted = CalendarSync(source: source, settings: storage.makeStore())
+        #expect(restarted.meetings.first?.meetingLink == nil)
+        #expect(storage.makeStore().cachedMeetingCopies.values.flatMap { $0 }.map(\.calendarID) == ["me"])
+    }
+
+    @Test func deselectingThePrimaryCopyLetsTheRemainingCopyDecide() async {
+        settings.watchedCalendarIDs = ["me", "team"]
+        sync.primaryCalendarID = { "me" }
+        source.enqueueEvents(.success([
+            makeEvent("x", calendarID: "me", iCalUID: "u", start: TestDates.date(10, 0), status: .declined),
+            makeEvent("x", calendarID: "team", iCalUID: "u", start: TestDates.date(10, 0)),
+        ]), .failure(.offline))
+        await refresh()
+        #expect(sync.meetings.first?.isDeclinedBySelf == true)
+        settings.watchedCalendarIDs = ["team"]
+        sync.calendarSelectionChanged()
+        #expect(sync.meetings.first?.isDeclinedBySelf == false)
+    }
+
+    @Test func withoutAKnownEmailThePrimaryCalendarFromTheListDecides() async {
+        settings.watchedCalendarIDs = ["me", "team"]
+        source.setCalendars(.success([calendar("team", "Team"), calendar("me", "Me", primary: true)]))
+        source.enqueueEvents(.success([
+            makeEvent("x", calendarID: "me", iCalUID: "u", start: TestDates.date(9, 30), status: .declined),
+            makeEvent("x", calendarID: "aaa", iCalUID: "u", start: TestDates.date(9, 30)),
+        ]))
+        await refresh()
+        #expect(sync.meetings.count == 1)
+        #expect(sync.meetings.first?.isDeclinedBySelf == true)
+    }
+
+    @Test func aKnownPrimaryCalendarNeedsNoCalendarList() async {
+        settings.watchedCalendarIDs = ["me", "team"]
+        sync.primaryCalendarID = { "me" }
+        source.enqueueEvents(.success([
+            makeEvent("x", calendarID: "me", iCalUID: "u", start: TestDates.date(9, 30)),
+            makeEvent("x", calendarID: "team", iCalUID: "u", start: TestDates.date(9, 30)),
+        ]))
+        await refresh()
+        #expect(source.calendarsCalls == 0)
+    }
+
+    @Test func eventsWithoutAnICalUIDStayApartAcrossCalendars() async {
+        settings.watchedCalendarIDs = ["me", "team"]
+        source.enqueueEvents(.success([
+            makeEvent("same", calendarID: "me", title: "Mine", start: TestDates.date(9, 30)),
+            makeEvent("same", calendarID: "team", title: "Theirs", start: TestDates.date(9, 30)),
+        ]))
+        await refresh()
+        #expect(Set(sync.meetings.map(\.title)) == ["Mine", "Theirs"])
+    }
+
+    @Test func aSuspendedSyncIgnoresRequestsAndDiscardsTheFetchInFlight() async {
+        settings.watchedCalendarIDs = ["me"]
+        source.enqueueEvents(.success([makeEvent("a", calendarID: "me", title: "Old", start: TestDates.date(9, 30))]))
+        let sync = sync
+        source.duringNextEventsFetch { await MainActor.run { sync.isSuspended = true } }
+        await sync.requestRefresh(.launch)?.value
+        #expect(sync.meetings.isEmpty)
+        #expect(sync.requestRefresh(.wake) == nil)
+        #expect(source.eventsRequests.count == 1)
+        sync.isSuspended = false
+        await sync.requestRefresh(.signedIn)?.value
+        #expect(sync.meetings.map(\.title) == ["Old"])
+    }
+
+    @Test func aRestoredSnapshotBringsBackMeetingsAndTheirCopies() async {
+        settings.watchedCalendarIDs = ["me", "team"]
+        source.enqueueEvents(.success([
+            makeEvent("a", calendarID: "me", title: "Mine", start: TestDates.date(9, 30)),
+            makeEvent("b", calendarID: "team", title: "Theirs", start: TestDates.date(9, 45)),
+        ]))
+        await refresh()
+        let snapshot = sync.snapshot
+        sync.clear()
+        sync.restore(snapshot)
+        #expect(sync.meetings.map(\.title) == ["Mine", "Theirs"])
+        #expect(sync.lastSynced == snapshot.lastSynced)
+        #expect(settings.cachedMeetingCopies.count == 2)
     }
 
     @Test func cachedMeetingsWithoutCalendarsAreDroppedOnAChoiceChange() {

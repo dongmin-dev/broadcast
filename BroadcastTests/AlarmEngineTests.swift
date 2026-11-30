@@ -227,6 +227,14 @@ struct AlarmEngineTests {
         #expect(audio.plays.count == 1)
         #expect(text == "Standup in 0:04")
         #expect(engine.display.flash == .slow)
+        advance(1)
+        #expect(engine.display.flash == .fast)
+        advance(3)
+        #expect(text == "Standup is live!")
+        advance(20)
+        #expect(text == "Standup is live!")
+        #expect(audio.plays.count == 1)
+        #expect(!engine.isPlaying)
     }
 
     @Test func plannerStateAndSettingsArePersisted() {
@@ -272,13 +280,33 @@ struct AlarmEngineTests {
         #expect(audio.stops == 0)
     }
 
-    @Test func aTestAlarmIgnoresAlarmsOffAndStopSoundCancelsIt() {
+    @Test func aTestAlarmIgnoresAlarmsOff() {
         engine.setAlarmsEnabled(false)
         engine.startTestAlarm()
         #expect(text == "Test Alarm in 0:10")
+        #expect(engine.display.indicator == .alarmsOff)
+        #expect(engine.isPlaying)
+    }
+
+    @Test func stopSoundDuringATestAlarmKeepsTheCountdownFlashAndLive() throws {
+        engine.startTestAlarm()
+        advance(2)
         engine.stopSound()
-        #expect(engine.testAlarm == nil)
-        #expect(engine.display == StatusItemDisplay(indicator: .alarmsOff))
+        #expect(audio.stops == 1)
+        #expect(!engine.isPlaying)
+        #expect(text == "Test Alarm in 0:08")
+        #expect(engine.display.flash == .slow)
+        advance(5)
+        #expect(text == "Test Alarm in 0:03")
+        #expect(engine.display.flash == .fast)
+        advance(3)
+        #expect(text == "Test Alarm is live!")
+        #expect(engine.display.flash == .none)
+        #expect(audio.plays.count == 1)
+        let test = try #require(engine.testAlarm)
+        advance(test.endsAt.timeIntervalSince(clock.now))
+        #expect(engine.display == .idle)
+        #expect(audio.plays.count == 1)
     }
 
     @Test func aRealAlarmTakesOverFromATestAlarm() throws {
@@ -293,6 +321,20 @@ struct AlarmEngineTests {
     }
 
     #if DEBUG
+    @Test func stopSoundAtEighteenSecondsKeepsTheDemoCountdown() {
+        engine.runDemoAlarm()
+        advance(2)
+        #expect(text == "Standup in 0:18")
+        engine.stopSound()
+        #expect(text == "Standup in 0:18")
+        #expect(!engine.isPlaying)
+        advance(1)
+        #expect(text == "Standup in 0:17")
+        advance(17)
+        #expect(text == "Standup is live!")
+        #expect(audio.plays.count == 1)
+    }
+
     @Test func theDemoCountdownIsCappedAtItsStartValue() {
         engine.runDemoAlarm()
         #expect(audio.plays == [audio.finalBeatOffset - AlarmEngine.demoCountdown])
@@ -417,6 +459,47 @@ struct AlarmEngineTests {
         #expect(StatusItemDisplay.Flash(FlashStyle.none) == .none)
         #expect(StatusItemDisplay.Flash(FlashStyle.slow) == .slow)
         #expect(StatusItemDisplay.Flash(FlashStyle.fast) == .fast)
+    }
+
+    @Test func aMeetingMovedTwoSecondsLaterIsReTimed() throws {
+        at(50)
+        engine.setMeetings([standup])
+        advance(10)
+        var moved = standup
+        moved.start = start.addingTimeInterval(2)
+        moved.end = moved.end.addingTimeInterval(2)
+        engine.setMeetings([moved])
+        #expect(audio.plays.count == 2)
+        let retimed = try #require(audio.plays.last)
+        #expect(abs(retimed - (audio.finalBeatOffset - 42)) < 0.001)
+        #expect(text == "Standup in 0:42")
+        advance(42)
+        #expect(text == "Standup is live!")
+        #expect(abs(audio.audiblePosition - audio.finalBeatOffset) < 0.001)
+    }
+
+    @Test func aRemovedMeetingsTuneStopsWhenAnotherMeetingIsRingingOut() {
+        at(50)
+        engine.setMeetings([standup])
+        #expect(engine.isPlaying)
+        let retro = makeMeeting("retro", "Retro", start: clock.now.addingTimeInterval(-2))
+        engine.setMeetings([retro])
+        #expect(audio.stops == 1)
+        #expect(!engine.isPlaying)
+        #expect(text == "Retro is live!")
+    }
+
+    @Test func aMeetingDeclinedDuringItsRingOutStopsTheTune() {
+        at(1)
+        engine.setMeetings([standup])
+        advance(2)
+        #expect(text == "Standup is live!")
+        #expect(engine.isPlaying)
+        var declined = standup
+        declined.isDeclinedBySelf = true
+        engine.setMeetings([declined])
+        #expect(audio.stops == 1)
+        #expect(!engine.isPlaying)
     }
 
     @Test func aMeetingMovedIntoItsRingOutWindowStopsTheCountdownTune() {

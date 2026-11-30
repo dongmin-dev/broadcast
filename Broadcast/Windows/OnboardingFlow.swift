@@ -96,6 +96,10 @@ final class OnboardingFlow {
         if step == .signIn, account.hasWorkingSession { step = stepAfterSignIn }
     }
 
+    func sessionEnded() {
+        if step > .signIn { step = .signIn }
+    }
+
     func stepAppeared() async {
         if step == .calendars { await calendars.load() }
     }
