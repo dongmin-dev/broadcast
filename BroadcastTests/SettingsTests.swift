@@ -359,30 +359,44 @@ struct AccountDataOwnershipTests {
     typealias Ownership = AccountDataOwnership
 
     func decide(_ stored: String?, _ email: String?, _ moment: Ownership.Moment) -> Ownership.Decision {
-        Ownership.decide(storedOwner: stored, email: email, moment: moment, makeToken: { "T" })
+        Ownership.decide(storedOwner: stored, email: email, moment: moment)
     }
 
     @Test func knownEmailsMatchOnlyThemselves() {
-        #expect(decide("a@x.com", "a@x.com", .newSignIn) == .init(keepsData: true, owner: "a@x.com"))
-        #expect(decide("a@x.com", "b@x.com", .newSignIn) == .init(keepsData: false, owner: "b@x.com"))
-        #expect(decide(nil, "a@x.com", .newSignIn) == .init(keepsData: false, owner: "a@x.com"))
-        #expect(decide("unverified:T0", "a@x.com", .newSignIn).keepsData == false)
+        #expect(decide("a@x.com", "a@x.com", .newSignIn) == .keep(.known("a@x.com")))
+        #expect(decide("a@x.com", "b@x.com", .newSignIn) == .startOver(.known("b@x.com")))
+        #expect(decide(nil, "a@x.com", .newSignIn) == .startOver(.known("a@x.com")))
+        #expect(decide("unverified:S1", "a@x.com", .newSignIn) == .startOver(.known("a@x.com")))
     }
 
     @Test func anUnknownEmailNeverMatchesOnSignIn() {
-        #expect(decide("unverified:T0", nil, .newSignIn) == .init(keepsData: false, owner: "unverified:T"))
-        #expect(decide("a@x.com", nil, .newSignIn).keepsData == false)
-        #expect(decide("", nil, .newSignIn).keepsData == false)
+        #expect(decide("unverified:S1", nil, .newSignIn) == .startOver(.newProvisional))
+        #expect(decide("a@x.com", nil, .newSignIn) == .startOver(.newProvisional))
+        #expect(decide("", nil, .newSignIn) == .startOver(.newProvisional))
     }
 
     @Test func aStoredSessionAtLaunchKeepsItsOwnData() {
-        #expect(decide("a@x.com", "a@x.com", .launchWithStoredSession).keepsData)
-        #expect(decide(nil, "a@x.com", .launchWithStoredSession) == .init(keepsData: true, owner: "a@x.com"))
-        #expect(decide("unverified:T0", nil, .launchWithStoredSession) == .init(keepsData: true, owner: "unverified:T0"))
-        #expect(decide(nil, nil, .launchWithStoredSession) == .init(keepsData: true, owner: "unverified:T"))
-        #expect(!decide("b@x.com", "a@x.com", .launchWithStoredSession).keepsData)
-        #expect(!decide("a@x.com", nil, .launchWithStoredSession).keepsData)
-        #expect(!decide("", nil, .launchWithStoredSession).keepsData)
+        #expect(decide("a@x.com", "a@x.com", .launchWithStoredSession) == .keep(.known("a@x.com")))
+        #expect(decide(nil, "a@x.com", .launchWithStoredSession) == .keep(.known("a@x.com")))
+        #expect(decide("unverified:S1", nil, .launchWithStoredSession) == .keep(.currentProvisional("unverified:S1")))
+        #expect(decide(nil, nil, .launchWithStoredSession) == .keep(.newProvisional))
+        #expect(decide("b@x.com", "a@x.com", .launchWithStoredSession) == .startOver(.known("a@x.com")))
+        #expect(decide("a@x.com", nil, .launchWithStoredSession) == .startOver(.newProvisional))
+        #expect(decide("", nil, .launchWithStoredSession) == .startOver(.newProvisional))
+    }
+
+    @Test func aLateEmailPromotesTheProvisionalOwnerOfTheSameSession() {
+        let promote = Ownership.Decision.promoteIfSameSession(provisionalSessionID: "S1", email: "a@x.com")
+        #expect(decide("unverified:S1", "a@x.com", .emailLearned) == promote)
+        #expect(decide("unverified:S1", "a@x.com", .launchWithStoredSession) == promote)
+        #expect(decide("a@x.com", "a@x.com", .emailLearned) == .keep(.known("a@x.com")))
+        #expect(decide("b@x.com", "a@x.com", .emailLearned) == .startOver(.known("a@x.com")))
+    }
+
+    @Test func provisionalOwnersNameTheirSession() {
+        #expect(Ownership.provisionalOwner(sessionID: "S1") == "unverified:S1")
+        #expect(Ownership.provisionalSessionID(of: "unverified:S1") == "S1")
+        #expect(Ownership.provisionalSessionID(of: "a@x.com") == nil)
+        #expect(Ownership.provisionalSessionID(of: nil) == nil)
     }
 }
-

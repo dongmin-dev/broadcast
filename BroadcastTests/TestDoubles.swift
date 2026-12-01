@@ -146,12 +146,14 @@ final class FakeAccountSession: GoogleAccountSession {
     var whileRevokingAtGoogle: (@MainActor () async -> Void)?
     var afterInstallingNewAccount: (@MainActor () async -> Void)?
     var signInCalls = 0
+    var sessionID = "stored-session"
 
     func signIn() async throws {
         signInCalls += 1
         let email = try signInResult.get()
         isSignedIn = true
         accountEmail = email
+        sessionID = UUID().uuidString
         await afterInstallingNewAccount?()
     }
 
@@ -165,6 +167,32 @@ final class FakeAccountSession: GoogleAccountSession {
     func expireSession() {
         isSignedIn = false
         accountEmail = nil
+    }
+
+    func currentSessionID() async -> String? {
+        isSignedIn ? sessionID : nil
+    }
+
+    func isCurrentSession(_ sessionID: String) async -> Bool {
+        isSignedIn && sessionID == self.sessionID
+    }
+}
+
+final class Gate: Sendable {
+    private let stream: AsyncStream<Void>
+    private let continuation: AsyncStream<Void>.Continuation
+
+    init() {
+        (stream, continuation) = AsyncStream.makeStream()
+    }
+
+    func open() {
+        continuation.yield()
+        continuation.finish()
+    }
+
+    func wait() async {
+        for await _ in stream { return }
     }
 }
 

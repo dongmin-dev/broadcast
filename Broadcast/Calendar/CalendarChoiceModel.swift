@@ -18,6 +18,7 @@ final class CalendarChoiceModel {
     @ObservationIgnored private let source: (any CalendarSource)?
     @ObservationIgnored private let settings: SettingsStore
     @ObservationIgnored var onChange: (@MainActor () -> Void)?
+    @ObservationIgnored var onSessionOutcome: (@MainActor (SyncProblem?) -> Void)?
     @ObservationIgnored private var loading: Task<Void, Never>?
     @ObservationIgnored private var generation = 0
 
@@ -79,8 +80,10 @@ final class CalendarChoiceModel {
         case .success(let calendars):
             available = calendars
             loadState = .loaded
+            onSessionOutcome?(nil)
         case .failure(let error):
             loadState = available.isEmpty ? .failed(GoogleErrorText.message(for: error)) : .loaded
+            if GoogleErrorText.shouldShow(error) { onSessionOutcome?(SyncProblem(error)) }
         }
     }
 

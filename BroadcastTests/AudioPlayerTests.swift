@@ -82,6 +82,14 @@ final class FakeAlarmAudio: AlarmAudio {
     var playSucceeds = true
     var plays: [TimeInterval] = []
     var stops = 0
+    var resumeAfterOutputChange: (@MainActor (_ heardPosition: TimeInterval) -> Void)?
+
+    func changeOutput(latency: TimeInterval) {
+        let heard = audiblePosition
+        isPlaying = false
+        outputLatency = latency
+        resumeAfterOutputChange?(heard)
+    }
 
     func play(fromOffset offset: TimeInterval) -> Bool {
         plays.append(offset)
@@ -154,6 +162,15 @@ struct AudioPlayerBundledTests {
         player.stop()
 
         player.handleOutputDeviceChange()
+        #expect(!player.isPlaying)
+    }
+
+    @Test func anOutputChangeHandsTheResumeToItsOwner() {
+        var resumedFrom: TimeInterval?
+        player.resumeAfterOutputChange = { resumedFrom = $0 }
+        player.play(fromOffset: 50)
+        player.handleOutputDeviceChange()
+        #expect(abs((resumedFrom ?? 0) - 50) < 0.5)
         #expect(!player.isPlaying)
     }
 

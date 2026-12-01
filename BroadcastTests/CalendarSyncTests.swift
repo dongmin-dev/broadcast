@@ -463,6 +463,68 @@ struct CalendarSyncTests {
         #expect(sync.meetings.map(\.title) == ["Old"])
     }
 
+    @Test func aRerunQueuedBehindAFetchDoesNotRunWhileSuspended() async {
+        settings.watchedCalendarIDs = ["me"]
+        source.enqueueEvents(.success([makeEvent("a", calendarID: "me", title: "Old", start: TestDates.date(9, 30))]),
+                             .success([makeEvent("b", calendarID: "me", title: "Other", start: TestDates.date(9, 30))]))
+        var published: [[String]] = []
+        sync.onMeetingsChange = { published.append($0.map(\.title)) }
+        let sync = sync
+        source.duringNextEventsFetch {
+            await MainActor.run {
+                sync.requestRefresh(.wake)
+                sync.isSuspended = true
+            }
+        }
+        await sync.requestRefresh(.launch)?.value
+        #expect(source.eventsRequests.count == 1)
+        #expect(published.isEmpty)
+        #expect(settings.cachedMeetings.isEmpty)
+    }
+
+    @Test func aRerunQueuedBehindAFetchDoesNotRunWhileInactive() async {
+        settings.watchedCalendarIDs = ["me"]
+        let sync = sync
+        source.duringNextEventsFetch {
+            await MainActor.run {
+                sync.requestRefresh(.wake)
+                sync.isActive = false
+            }
+        }
+        await sync.requestRefresh(.launch)?.value
+        #expect(source.eventsRequests.count == 1)
+        #expect(sync.meetings.isEmpty)
+    }
+
+    @Test func aCalendarConfirmedGoneLosesItsCachedMeetingsBeforeTheRetry() async {
+        settings.watchedCalendarIDs = ["me", "gone"]
+        source.setCalendars(.success([calendar("me", "Me", primary: true), calendar("gone", "Gone")]))
+        source.enqueueEvents(.success([
+            makeEvent("mine", calendarID: "me", title: "Mine", start: TestDates.date(9, 30)),
+            makeEvent("theirs", calendarID: "gone", title: "Theirs", start: TestDates.date(9, 45)),
+        ]), .failure(.notFound(message: nil)), .failure(.offline))
+        await refresh()
+        #expect(sync.meetings.map(\.title) == ["Mine", "Theirs"])
+
+        source.setCalendars(.success([calendar("me", "Me", primary: true)]))
+        await refresh(.wake)
+        #expect(settings.watchedCalendarIDs == ["me"])
+        #expect(sync.problem == .offline)
+        #expect(sync.meetings.map(\.title) == ["Mine"])
+        #expect(storage.makeStore().cachedMeetings.map(\.title) == ["Mine"])
+    }
+
+    @Test func theDefaultChoiceListAlsoNamesThePrimaryCalendar() async {
+        source.setCalendars(.success([calendar("team", "Team"), calendar("me", "Me", primary: true)]))
+        source.enqueueEvents(.success([
+            makeEvent("x", calendarID: "me", iCalUID: "u", start: TestDates.date(9, 30), status: .declined),
+            makeEvent("x", calendarID: "team", iCalUID: "u", start: TestDates.date(9, 30)),
+        ]))
+        await refresh()
+        #expect(source.calendarsCalls == 1)
+        #expect(sync.meetings.first?.isDeclinedBySelf == true)
+    }
+
     @Test func aRestoredSnapshotBringsBackMeetingsAndTheirCopies() async {
         settings.watchedCalendarIDs = ["me", "team"]
         source.enqueueEvents(.success([

@@ -9,9 +9,15 @@ protocol GoogleAccountSession: AnyObject {
     var isSigningIn: Bool { get }
     func signIn() async throws
     func signOut() async throws
+    func currentSessionID() async -> String?
+    func isCurrentSession(_ sessionID: String) async -> Bool
 }
 
-extension GoogleAuth: GoogleAccountSession {}
+extension GoogleAuth: GoogleAccountSession {
+    func currentSessionID() async -> String? {
+        try? await accessToken(forceRefresh: false, session: nil).sessionID
+    }
+}
 
 enum GoogleSetup {
     static let guidePath = "docs/google-oauth-setup.md"
@@ -39,6 +45,7 @@ final class AccountModel {
     @ObservationIgnored private let session: (any GoogleAccountSession)?
     @ObservationIgnored private var reportedAccount: SignedInAccount?
     @ObservationIgnored var onAccountChange: (@MainActor (_ account: SignedInAccount?) -> Void)?
+    @ObservationIgnored var onAccountEmailLearned: (@MainActor (_ email: String) -> Void)?
     @ObservationIgnored var onSignInWillStart: (@MainActor () -> Void)?
     @ObservationIgnored var onSignInDidEnd: (@MainActor (_ succeeded: Bool) -> Void)?
 
@@ -77,7 +84,7 @@ final class AccountModel {
         }
         let wasRejected = needsReauthentication
         if succeeded { needsReauthentication = false }
-        reload(reportEvenIfUnchanged: succeeded && wasRejected)
+        reload(reportEvenIfUnchanged: succeeded && wasRejected, credentialReplaced: succeeded)
         onSignInDidEnd?(succeeded)
     }
 
@@ -88,6 +95,15 @@ final class AccountModel {
 
     func sessionWasAccepted() {
         needsReauthentication = false
+        reload()
+    }
+
+    func currentSessionID() async -> String? {
+        await session?.currentSessionID()
+    }
+
+    func isCurrentSession(_ sessionID: String) async -> Bool {
+        await session?.isCurrentSession(sessionID) ?? false
     }
 
     func signOut() async {
@@ -101,13 +117,18 @@ final class AccountModel {
         reload()
     }
 
-    func reload(reportEvenIfUnchanged: Bool = false) {
+    func reload(reportEvenIfUnchanged: Bool = false, credentialReplaced: Bool = false) {
         status = Self.status(of: session)
         if !isSignedIn { needsReauthentication = false }
         let account = Self.account(of: session)
         guard account != reportedAccount || reportEvenIfUnchanged else { return }
+        let previous = reportedAccount
         reportedAccount = account
-        onAccountChange?(account)
+        if !credentialReplaced, let previous, previous.email == nil, let email = account?.email {
+            onAccountEmailLearned?(email)
+        } else {
+            onAccountChange?(account)
+        }
     }
 
     private static func account(of session: (any GoogleAccountSession)?) -> SignedInAccount? {
