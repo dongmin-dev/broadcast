@@ -139,7 +139,10 @@ final class FakeCalendarSource: CalendarSource {
 @MainActor
 final class FakeAccountSession: GoogleAccountSession {
     var isSignedIn = false
-    var accountEmail: String?
+    var accountEmail: String? {
+        didSet { accountID = accountEmail.map { "sub:" + $0 } }
+    }
+    var accountID: String?
     var isSigningIn = false
     var signInResult: Result<String?, GoogleCalendarError> = .success("me@example.com")
     var signOutError: GoogleCalendarError?
@@ -147,12 +150,14 @@ final class FakeAccountSession: GoogleAccountSession {
     var afterInstallingNewAccount: (@MainActor () async -> Void)?
     var signInCalls = 0
     var sessionID = "stored-session"
+    var signInAccountID: String?
 
     func signIn() async throws {
         signInCalls += 1
         let email = try signInResult.get()
         isSignedIn = true
         accountEmail = email
+        if let signInAccountID { accountID = signInAccountID }
         sessionID = UUID().uuidString
         await afterInstallingNewAccount?()
     }
@@ -169,12 +174,8 @@ final class FakeAccountSession: GoogleAccountSession {
         accountEmail = nil
     }
 
-    func currentSessionID() async -> String? {
-        isSignedIn ? sessionID : nil
-    }
-
-    func isCurrentSession(_ sessionID: String) async -> Bool {
-        isSignedIn && sessionID == self.sessionID
+    var credentialIdentity: CredentialIdentity? {
+        isSignedIn ? CredentialIdentity(sessionID: sessionID, accountID: accountID, email: accountEmail) : nil
     }
 }
 

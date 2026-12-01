@@ -538,7 +538,7 @@ struct AlarmEngineTests {
         let heard = audio.audiblePosition
         audio.changeOutput(latency: 0.3)
         let resumed = try #require(audio.plays.last)
-        #expect(abs(resumed - (heard + 0.3)) < 0.001)
+        #expect(abs(resumed - heard) < 0.001)
         #expect(engine.isPlaying)
         #expect(text == "Standup is live!")
     }
@@ -590,8 +590,37 @@ struct AlarmEngineTests {
         let heard = audio.audiblePosition
         audio.changeOutput(latency: 0.3)
         let resumed = try #require(audio.plays.last)
-        #expect(abs(resumed - (heard + 0.3)) < 0.001)
+        #expect(abs(resumed - heard) < 0.001)
         #expect(text == "Standup is live!")
+        #expect(engine.isPlaying)
+    }
+
+    @Test func anOutputTooSlowForTheDeadlineStillPlaysTheFinalBeatLate() throws {
+        at(1)
+        engine.setMeetings([standup])
+        advance(0.8)
+        audio.changeOutput(latency: 0.5)
+        let resumed = try #require(audio.plays.last)
+        #expect(resumed < audio.finalBeatOffset)
+        #expect(abs(resumed - (audio.finalBeatOffset - AlarmEngine.finalBeatTolerance)) < 0.001)
+
+        advance(0.2)
+        #expect(audio.stops == 0)
+        #expect(text?.hasSuffix("0:01") == true)
+        advance(0.4)
+        #expect(audio.audiblePosition >= audio.finalBeatOffset)
+        #expect(text == "Standup is live!")
+        #expect(audio.stops == 0)
+        #expect(audio.plays.count == 2)
+    }
+
+    @Test func aRingOutShorterThanTheNewLatencyStillFinishes() throws {
+        at(1)
+        engine.setMeetings([standup])
+        advance(1 + audio.duration - audio.finalBeatOffset - 0.1)
+        let heard = audio.audiblePosition
+        audio.changeOutput(latency: 0.5)
+        #expect(try #require(audio.plays.last) == heard)
         #expect(engine.isPlaying)
     }
 }

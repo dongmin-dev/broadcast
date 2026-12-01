@@ -87,16 +87,18 @@ at Login. The Dock icon shows only while one of these windows is open.
   (it is also cached across launches) and the menu shows one quiet line: Offline, Can’t
   Update Calendar, or Sign In to Google Calendar…. If Google rejects a session that
   is still stored, that line and Settings offer Sign In Again (Settings keeps Sign Out
-  too). Cached meetings and the calendar choice belong to one Google account; signing in
-  as another account, or as an account whose email cannot be read, discards them along
-  with snoozes and per-meeting alarm decisions (Alarms Off, today's mute and volume
-  stay). An account whose email Google reveals only later (after a token refresh) keeps
-  its data when the email arrives, as long as it is still the same stored sign-in. Sign
+  too). Cached meetings, the calendar choice, snoozes and per-meeting alarm
+  decisions belong to the stored sign-in: its session ID, read from the Keychain
+  credential without a network call. They survive a later email or token refresh of
+  that sign-in, and any new sign-in discards them unless Google's account ID proves it
+  is the same account (an equal email is not enough). Alarms Off, today's mute and
+  volume always stay. Sign
   Out discards them before waiting for Google to revoke the token, and puts them back if
   the Keychain refuses to remove the sign-in. Syncing pauses while a sign-in is in
   progress, including refreshes that were queued before it began. A calendar that
-  Google reports as deleted loses its meetings at once. If the calendar list in
-  Settings finds the session expired, Settings offers Sign In Again. Deselecting a calendar rebuilds its meetings from the copies
+  Google reports as deleted loses its meetings at once. If event sync or the calendar list in
+  Settings finds the session expired, Settings offers Sign In Again until that same
+  check succeeds or you sign in again. Deselecting a calendar rebuilds its meetings from the copies
   still watched, at once and even offline.
 - **Alarm.** `AlarmEngine` asks `AlarmPlanner` what to show and play, using the tune's
   measured final beat and its length. Playback starts ahead by the output latency
@@ -105,7 +107,9 @@ at Login. The Dock icon shows only while one of these windows is open.
   heard. If playback fails or is interrupted during the countdown it restarts at the
   right point; a meeting that is moved, snoozed or muted stops its tune, during the
   ring-out too. When the audio output changes during the countdown, the tune restarts
-  from the meeting start using the new output's latency.
+  from the meeting start using the new output's latency (just before the final beat if
+  the new output is too slow to make the deadline); during the ring-out it carries on
+  from what was last heard.
   - idle: symbol only
   - countdown: `Standup in 1:31` from the final-beat offset before the start; the red
     background flashes slowly from 0:08 and faster from 0:03 (text stays steady;

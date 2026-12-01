@@ -12,7 +12,8 @@ final class SettingsStore {
         static let volume = "alarmVolume"
         static let hasCompletedOnboarding = "hasCompletedOnboarding"
         static let cachedMeetings = "cachedMeetings"
-        static let accountDataOwner = "accountDataOwner"
+        static let accountDataOwner = "accountDataOwnerCredential"
+        static let legacyAccountDataOwner = "accountDataOwner"
         static let cachedMeetingCopies = "cachedMeetingCopies"
         static let legacyCachedMeetingCalendars = "cachedMeetingCalendars"
         static let legacyAlarmsEnabled = "alarmsEnabled"
@@ -29,7 +30,7 @@ final class SettingsStore {
     private var storedVolume: Float
     private var storedHasCompletedOnboarding: Bool
     private var storedCachedMeetings: [Meeting]
-    private var storedAccountDataOwner: String?
+    private var storedAccountDataOwner: CredentialIdentity?
     private var storedCachedMeetingCopies: [Meeting.ID: [MeetingMapping.CalendarCopy]]
 
     var alarmSettings: AlarmSettings {
@@ -100,13 +101,13 @@ final class SettingsStore {
         }
     }
 
-    var accountDataOwner: String? {
+    var accountDataOwner: CredentialIdentity? {
         get { storedAccountDataOwner }
         set {
             guard newValue != storedAccountDataOwner else { return }
             storedAccountDataOwner = newValue
             if let newValue {
-                defaults.set(newValue, forKey: Key.accountDataOwner)
+                store(newValue, forKey: Key.accountDataOwner)
             } else {
                 defaults.removeObject(forKey: Key.accountDataOwner)
             }
@@ -124,13 +125,14 @@ final class SettingsStore {
         storedHasCompletedOnboarding = defaults.bool(forKey: Key.hasCompletedOnboarding)
         storedCachedMeetings = (Self.load([StoredMeeting].self, from: defaults, key: Key.cachedMeetings) ?? [])
             .map(\.meeting)
-        storedAccountDataOwner = defaults.string(forKey: Key.accountDataOwner)
+        storedAccountDataOwner = Self.load(CredentialIdentity.self, from: defaults, key: Key.accountDataOwner)
         storedCachedMeetingCopies = Self.load([Meeting.ID: [MeetingMapping.CalendarCopy]].self, from: defaults,
                                               key: Key.cachedMeetingCopies) ?? [:]
         if defaults.data(forKey: Key.alarmSettings) == nil { store(storedAlarmSettings, forKey: Key.alarmSettings) }
         defaults.removeObject(forKey: Key.legacyAlarmsEnabled)
         defaults.removeObject(forKey: Key.legacyMutedDay)
         defaults.removeObject(forKey: Key.legacyCachedMeetingCalendars)
+        defaults.removeObject(forKey: Key.legacyAccountDataOwner)
     }
 
     static func migratedAlarmSettings(from defaults: UserDefaults, now: Date, calendar: Calendar) -> AlarmSettings {

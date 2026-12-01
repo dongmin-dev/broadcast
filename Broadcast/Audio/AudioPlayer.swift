@@ -224,7 +224,7 @@ final class AudioPlayer: AlarmAudio {
         if let resumeAfterOutputChange {
             resumeAfterOutputChange(position)
         } else {
-            play(fromOffset: position + outputLatency)
+            play(fromOffset: position)
         }
     }
 

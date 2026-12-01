@@ -240,10 +240,11 @@ final class AlarmEngine {
         let finalBeatHeard = heardPosition + Self.finalBeatTolerance >= audio.finalBeatOffset
         if !finalBeatHeard, let current = playback, let meeting = currentMeeting(of: current), wallNow < meeting.start {
             let expected = audio.finalBeatOffset - meeting.start.timeIntervalSince(wallNow)
-            playback = audio.play(fromOffset: expected + audio.outputLatency)
-                ? Playback(meeting: meeting, isTest: current.isTest, audibleStartOffset: expected)
+            let offset = min(expected + audio.outputLatency, audio.finalBeatOffset - Self.finalBeatTolerance)
+            playback = audio.play(fromOffset: offset)
+                ? Playback(meeting: meeting, isTest: current.isTest, audibleStartOffset: offset - audio.outputLatency)
                 : nil
-        } else if !audio.play(fromOffset: heardPosition + audio.outputLatency) {
+        } else if !audio.play(fromOffset: heardPosition) {
             playback = nil
         }
         evaluateAndPublish()

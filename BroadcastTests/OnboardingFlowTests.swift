@@ -116,7 +116,7 @@ struct OnboardingFlowTests {
         session.isSignedIn = true
         session.accountEmail = "me@example.com"
         let account = AccountModel(session: session)
-        account.sessionWasRejected()
+        account.sessionWasRejected(by: .eventSync)
         let flow = makeFlow(account: account)
         #expect(flow.step == .signIn)
         #expect(!flow.canContinue)
