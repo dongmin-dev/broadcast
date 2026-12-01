@@ -48,9 +48,9 @@ cp Config/Secrets.example.xcconfig Config/Secrets.xcconfig
 ```
 
 The values reach the app as the Info.plist keys `GoogleClientID` and
-`GoogleClientSecret`. Without them the app still builds and launches: onboarding,
-Settings and the menu say Google sign-in is not set up and point at the guide, and the
-test alarm still works.
+`GoogleClientSecret`. Without them the app still builds and launches: onboarding says
+“Google Sign-In Isn’t Set Up”, Settings says “Not Set Up” and the menu offers “Set Up
+Google Calendar…”, all pointing at the guide, and the test alarm still works.
 
 The sandbox entitlements are `network.client` (Google APIs) and `network.server` (the
 loopback listener used only while signing in). Tokens go to the login Keychain, which
@@ -71,6 +71,44 @@ muted for today). The onboarding window opens at first launch and whenever you a
 signed out: welcome, sign in with Google, choose calendars, play a test alarm, done.
 Settings (⌘,) has the account, calendars to watch, alarm volume, a test alarm and Open
 at Login. The Dock icon shows only while one of these windows is open.
+
+## Install
+
+To use Broadcast like any other app, run this from your checkout (the one with your
+`Config/Secrets.xcconfig`):
+
+```sh
+scripts/install.sh
+```
+
+It stops with a message if `Config/Secrets.xcconfig` is missing or `GOOGLE_CLIENT_ID` is
+empty, and it never prints the client ID or secret. Otherwise it builds the Release
+configuration into `build/install` (git-ignored), quits a running Broadcast, copies
+`Broadcast.app` to `/Applications` (replacing an older copy) and opens it. Run it again
+after pulling changes to update.
+
+The app keeps the project's ad hoc signing; the script only re-signs it with the
+designated requirement `identifier "dev.dongmin.Broadcast"`. macOS ties a Keychain item
+to the signature of the app that saved it, and an ad hoc signature otherwise changes with
+every build, so this is what lets each reinstall read the same sign-in without asking for
+your login password. Entitlements (sandbox, `network.client`, `network.server` for the
+sign-in listener) are kept and checked. If a build from Xcode saved your sign-in first,
+macOS asks once for the login keychain password; click **Always Allow**.
+
+**Launch at login.** Turn on **Open at Login** in Settings → General in the installed
+copy. It registers `/Applications/Broadcast.app` with macOS (System Settings → General →
+Login Items & Extensions lists it), and stays on across reinstalls to the same place.
+
+**Uninstall.** Turn off **Open at Login** and choose **Sign Out** in Settings (this
+revokes Google's access and removes the token from the Keychain), quit Broadcast, then
+remove the app and its data:
+
+```sh
+rm -rf /Applications/Broadcast.app ~/Library/Containers/dev.dongmin.Broadcast
+```
+
+If you skipped Sign Out, also delete the `GoogleCalendarKit` item in Keychain Access and
+remove Broadcast at <https://myaccount.google.com/permissions>.
 
 ## How it works
 
@@ -142,3 +180,6 @@ xcodebuild -project Broadcast.xcodeproj -scheme Broadcast \
 All tests run without Google credentials: sync, engine, onboarding, settings and the
 whole sign-in → calendar choice → sync → alarm path (`AppModelTests`) use fake calendar
 sources, sessions, clocks, timers and audio.
+
+`scripts/test-install.sh` checks `scripts/install.sh` against stand-ins for `xcodebuild`,
+`codesign`, `osascript` and `open`, in a temporary folder, so it installs nothing.

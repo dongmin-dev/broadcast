@@ -92,8 +92,8 @@ The app asks for two read-only Calendar scopes, plus `openid`:
    undeclared scopes; Google's documentation does not say either way.
 
 > **Testing mode limit:** while the publishing status is *Testing*, Google expires refresh
-> tokens after **7 days**. Broadcast then shows you as signed out; sign in again in
-> Settings. To avoid this you would have to publish the app, which for these scopes
+> tokens after **7 days**. Broadcast then shows you as signed out and opens onboarding;
+> sign in again there, or with **Sign In** in Settings. To avoid this you would have to publish the app, which for these scopes
 > requires Google's verification. That is not needed for personal use.
 
 ## 4. Create the OAuth client
@@ -104,6 +104,11 @@ The app asks for two read-only Calendar scopes, plus `openid`:
 4. A dialog shows the **Client ID** and **Client secret**. Copy both, or click
    **Download JSON**. You can open the client again later to see the ID. Google shows the
    full secret only when you create it, so if you lose it, add a new secret to the client.
+
+The downloaded JSON lists `"redirect_uris": ["http://localhost"]`. That is expected for a
+Desktop app client and needs no change: Google accepts any loopback address and port for
+it, including the `http://127.0.0.1:<port>/oauth2redirect` that Broadcast uses. Only
+`client_id` and `client_secret` from that file go into `Config/Secrets.xcconfig`.
 
 The Desktop client secret is not really secret (Google says desktop apps cannot keep
 secrets confidential, which is why PKCE is used). Still keep it out of git, as below.
@@ -120,7 +125,14 @@ git check-ignore -v Config/Secrets.xcconfig   # must print the matching .gitigno
 ```
 
 If that prints nothing, the file is **not** ignored. Fix `.gitignore` before you create the
-file, so `git add -A` cannot stage your credentials. Then create it:
+file, so `git add -A` cannot stage your credentials. Then create it from the example,
+which has both lines with empty values:
+
+```sh
+cp Config/Secrets.example.xcconfig Config/Secrets.xcconfig
+```
+
+Fill in both values so it reads like this:
 
 ```xcconfig
 // Config/Secrets.xcconfig — DO NOT COMMIT
@@ -139,15 +151,21 @@ How the app uses these values, for reference:
 - The app's Info.plist has `GoogleClientID = $(GOOGLE_CLIENT_ID)` and
   `GoogleClientSecret = $(GOOGLE_CLIENT_SECRET)`.
 - At launch, `GoogleAuthConfiguration(bundle: .main)` reads them. It returns `nil` when the
-  client ID is missing, which the app shows as "Google sign-in is not configured".
+  client ID is missing. The app then shows **Google Sign-In Isn’t Set Up** in onboarding,
+  **Not Set Up** under **Google Calendar** in Settings, and **Set Up Google Calendar…**
+  (“See docs/google-oauth-setup.md”) in the menu. Fill in `Config/Secrets.xcconfig` and
+  build again.
 - The app's sandbox entitlements include `com.apple.security.network.client` (calls to
   Google) and `com.apple.security.network.server` (the loopback listener used only during
   sign-in).
 
 ## 6. Sign in
 
-Build and run Broadcast, open **Settings → Google Calendar → Sign in**. Your browser opens
-Google's consent page:
+Build and run Broadcast (or install it with `scripts/install.sh`, see the README). The
+first sign-in happens in onboarding, which opens at first launch: click **Get Started** on the
+welcome page, then **Sign In with Google**. Later sign-ins (after signing out, or when Google ends
+the session) use **Sign In** under **Google Calendar** in Settings, or onboarding, which
+opens again whenever you are signed out. Your browser opens Google's consent page:
 
 1. Choose the account you added as a test user.
 2. Google warns **"Google hasn't verified this app"**. That is expected in testing mode:
@@ -155,11 +173,12 @@ Google's consent page:
 3. Leave both calendar permissions ticked and click **Continue**. If you untick one, the
    app reports which permission is missing and asks you to sign in again.
 4. The browser says Google has sent the response to the app. Close the tab and go back to
-   Broadcast. Settings shows your email address if sign-in finished, or an error (for
-   example a missing permission) if it did not.
+   Broadcast. If sign-in finished, onboarding moves on to **Choose Calendars**, and
+   Settings shows your email address under **Google Calendar**. If it did not, onboarding
+   shows the error (for example a missing permission) under **Sign In with Google**.
 
 Tokens are stored in your login Keychain under the service `GoogleCalendarKit`.
-**Sign out** in Settings revokes access at Google and deletes them. You can also remove
+**Sign Out** in Settings revokes access at Google and deletes them. You can also remove
 access at <https://myaccount.google.com/permissions>.
 
 ## Troubleshooting
@@ -172,4 +191,6 @@ access at <https://myaccount.google.com/permissions>.
 | Calendar API answers `403 accessNotConfigured` | Enable the Google Calendar API in this project (step 2). |
 | Signed out after about a week | Expected in testing mode (7-day refresh tokens). Sign in again. |
 | Calendar scopes missing from **Add or remove scopes** | Enable the Google Calendar API in the same project, or paste the scope URLs into **Manually add scopes** (step 3.6). |
+| Onboarding says **Google Sign-In Isn’t Set Up** / Settings says **Not Set Up** | `Config/Secrets.xcconfig` is missing or `GOOGLE_CLIENT_ID` is empty. Fill it in (step 5) and build or install again. |
+| macOS asks for your login keychain password so Broadcast can use `GoogleCalendarKit` | The token was saved by a build with a different signature, for example an Xcode Debug run. Enter the password and click **Always Allow**. Copies installed with `scripts/install.sh` share one signing requirement, so this does not come back after reinstalls. |
 | The browser never reaches the "response sent to the app" page | Another app or firewall blocked `127.0.0.1`, or the app lacks the `network.server` entitlement. |
