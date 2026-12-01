@@ -83,10 +83,12 @@ scripts/install.sh
 
 It stops with a message if `Config/Secrets.xcconfig` is missing or `GOOGLE_CLIENT_ID` is
 empty, and it never prints the client ID or secret. Otherwise it builds the Release
-configuration into `build/install` (git-ignored), quits a running Broadcast (it asks the
-app to quit, and stops it if it has not quit after ten seconds), copies `Broadcast.app` to
-`/Applications` and opens it. An older copy is kept aside until the new one is in place,
-and put back if that fails. Run the script again after pulling changes to update.
+configuration into `build/install` (git-ignored) without Xcode's debugger entitlement,
+quits a running Broadcast (it asks the app to quit, and stops it if it has not quit after
+ten seconds), moves the old `/Applications/Broadcast.app` to the Trash, copies the new one
+there and opens it. It refuses to replace a `/Applications/Broadcast.app` whose bundle
+identifier is not `dev.dongmin.Broadcast` or cannot be read, and only one install runs at
+a time. Run the script again after pulling changes to update.
 
 **Signing and your Google sign-in.** Broadcast keeps its Google sign-in in the login
 Keychain, and macOS lets only an app with the same signature read it back silently.
@@ -109,15 +111,17 @@ click **Always Allow**.
 copy. It registers `/Applications/Broadcast.app` with macOS (System Settings → General →
 Login Items & Extensions lists it), and stays on across reinstalls to the same place.
 
-**Uninstall.** Turn off **Open at Login** and choose **Sign Out** in Settings, quit
-Broadcast, then remove the app and its data:
+**Uninstall.** Turn off **Open at Login** and choose **Sign Out** in Settings. Check that
+Settings now shows **Not Signed In**; if Sign Out shows an error instead, the sign-in is
+still in your Keychain, so delete the `GoogleCalendarKit` item in Keychain Access. Then
+quit Broadcast and remove the app and its data:
 
 ```sh
 rm -rf /Applications/Broadcast.app ~/Library/Containers/dev.dongmin.Broadcast
 ```
 
-Sign Out always removes the token from your Keychain, but telling Google to revoke access
-is best effort: if you were offline it silently fails. So check
+Telling Google to revoke access on Sign Out is best effort: if you were offline it
+silently fails. So check
 <https://myaccount.google.com/permissions> and remove Broadcast there if it is still
 listed. If you skipped Sign Out, also delete the `GoogleCalendarKit` item in Keychain
 Access.
@@ -193,5 +197,6 @@ All tests run without Google credentials: sync, engine, onboarding, settings and
 whole sign-in → calendar choice → sync → alarm path (`AppModelTests`) use fake calendar
 sources, sessions, clocks, timers and audio.
 
-`scripts/test-install.sh` checks `scripts/install.sh` against stand-ins for `xcodebuild`,
-`codesign`, `osascript` and `open`, in a temporary folder, so it installs nothing.
+`scripts/test-install.sh` checks `scripts/install.sh` in a temporary folder, with
+stand-ins for `xcodebuild`, `codesign`, `security`, `osascript`, `trash` and `open` and a
+`sleep` process playing the running app, so it installs nothing.

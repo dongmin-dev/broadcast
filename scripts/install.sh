@@ -8,11 +8,10 @@ derived_data="$repo_root/build/install"
 built_app="$derived_data/Build/Products/Release/Broadcast.app"
 install_dir="${BROADCAST_INSTALL_DIR:-/Applications}"
 installed_app="$install_dir/Broadcast.app"
-staged_app="$install_dir/.Broadcast.app.installing"
-previous_app="$install_dir/.Broadcast.app.previous"
-app_process_pattern='Broadcast\.app/Contents/MacOS/Broadcast$'
+lock_dir="$install_dir/.Broadcast.install.lock"
 quit_wait_seconds="${BROADCAST_QUIT_WAIT_SECONDS:-10}"
 required_entitlements=(app-sandbox network.client network.server)
+staging_dir=""
 
 say() { printf '==> %s\n' "$1"; }
 warn() { printf 'install.sh: warning: %s\n' "$1" >&2; }
@@ -22,21 +21,19 @@ xcconfig_value() {
     sed -nE "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$secrets_file" | tail -n 1 | sed -E 's#[[:space:]]*(//.*)?$##'
 }
 
+bundle_identifier() {
+    plutil -extract CFBundleIdentifier raw -o - "$1/Contents/Info.plist" 2>/dev/null
+}
+
 require_secrets() {
     [[ -f "$secrets_file" ]] || fail "Config/Secrets.xcconfig is missing. Copy Config/Secrets.example.xcconfig to Config/Secrets.xcconfig and set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET as described in $setup_guide."
     [[ -n "$(xcconfig_value GOOGLE_CLIENT_ID)" ]] || fail "GOOGLE_CLIENT_ID in Config/Secrets.xcconfig is empty. Set it to your Desktop OAuth client ID as described in $setup_guide."
     [[ -n "$(xcconfig_value GOOGLE_CLIENT_SECRET)" ]] || warn "GOOGLE_CLIENT_SECRET in Config/Secrets.xcconfig is empty; Google will reject sign-in with invalid_client."
 }
 
-restore_interrupted_install() {
-    if [[ ! -e "$installed_app" && -d "$previous_app" ]]; then
-        say "Restoring the Broadcast.app left by an interrupted install"
-        mv "$previous_app" "$installed_app"
-    fi
-}
-
-plist_value() {
-    plutil -extract "$1" raw -o - "$built_app/Contents/Info.plist" 2>/dev/null
+take_install_lock() {
+    mkdir "$lock_dir" 2>/dev/null || fail "Another install into $install_dir is running. If none is, remove $lock_dir and try again."
+    trap 'rm -rf "$lock_dir" ${staging_dir:+"$staging_dir"}' EXIT
 }
 
 build_app() {
@@ -47,9 +44,17 @@ build_app() {
         -configuration Release \
         -destination 'platform=macOS' \
         -derivedDataPath "$derived_data" \
+        CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO \
         build || fail "xcodebuild failed; see its errors above."
     [[ -d "$built_app" ]] || fail "xcodebuild finished but $built_app is missing."
-    [[ -n "$(plist_value GoogleClientID)" ]] || fail "The built app has no Google client ID. Check Config/Secrets.xcconfig against $setup_guide."
+    [[ -n "$(plutil -extract GoogleClientID raw -o - "$built_app/Contents/Info.plist" 2>/dev/null)" ]] \
+        || fail "The built app has no Google client ID. Check Config/Secrets.xcconfig against $setup_guide."
+}
+
+require_replaceable_install() {
+    [[ -e "$installed_app" ]] || return 0
+    [[ "$(bundle_identifier "$installed_app")" == "$bundle_id" ]] \
+        || fail "$installed_app is not Broadcast ($bundle_id), or its bundle identifier cannot be read. Move it away yourself and run this script again."
 }
 
 apple_development_identity() {
@@ -69,56 +74,61 @@ sign_app() {
     else
         warn "No Apple Development certificate in your keychain, so Broadcast keeps its ad hoc signature. macOS ties the saved Google sign-in to that signature, which changes with every build: after each update you will have to sign in to Google again. See README.md (Install) to avoid this."
     fi
-    local entitlements
+    local entitlements entitlement
     entitlements="$(codesign -d --entitlements - --xml "$built_app" 2>/dev/null)"
-    local entitlement
     for entitlement in "${required_entitlements[@]}"; do
         [[ "$entitlements" == *"<key>com.apple.security.$entitlement</key>"* ]] \
             || fail "The signed app lacks the com.apple.security.$entitlement entitlement."
     done
+    [[ "$entitlements" != *"<key>com.apple.security.get-task-allow</key>"* ]] \
+        || fail "The signed app still allows debugger access (com.apple.security.get-task-allow)."
 }
 
-is_running() {
-    pgrep -f "$app_process_pattern" >/dev/null 2>&1
+broadcast_pids() {
+    local pid executable
+    for pid in $(pgrep -x Broadcast || true); do
+        executable="$(ps -o comm= -p "$pid" 2>/dev/null || true)"
+        [[ "$executable" == */Contents/MacOS/Broadcast ]] || continue
+        [[ "$(bundle_identifier "${executable%/Contents/MacOS/Broadcast}")" == "$bundle_id" ]] && echo "$pid"
+    done
+    return 0
 }
 
 wait_until_quit() {
     local deadline=$((SECONDS + quit_wait_seconds))
-    while (( SECONDS < deadline )); do
-        is_running || return 0
+    while [[ -n "$(broadcast_pids)" ]]; do
+        (( SECONDS < deadline )) || return 1
         sleep 0.2
     done
-    ! is_running
 }
 
 quit_running_app() {
-    is_running || return 0
+    [[ -n "$(broadcast_pids)" ]] || return 0
     say "Quitting the running Broadcast"
     osascript -e "ignoring application responses" -e "tell application id \"$bundle_id\" to quit" -e "end ignoring" >/dev/null 2>&1 &
     wait_until_quit && return 0
     say "Broadcast did not quit when asked; stopping it"
-    pkill -TERM -f "$app_process_pattern" >/dev/null 2>&1 || true
+    local pid
+    for pid in $(broadcast_pids); do kill -TERM "$pid" 2>/dev/null || true; done
     wait_until_quit || fail "Broadcast is still running. Quit it from its menu and run this script again."
 }
 
 install_app() {
     say "Installing $installed_app"
-    rm -rf "$staged_app" "$previous_app"
-    ditto "$built_app" "$staged_app" || fail "Could not copy Broadcast.app into $install_dir."
+    staging_dir="$(mktemp -d "$install_dir/.Broadcast.staging.XXXXXX")" || fail "Cannot write to $install_dir."
+    ditto "$built_app" "$staging_dir/Broadcast.app" || fail "Could not copy Broadcast.app into $install_dir."
     if [[ -e "$installed_app" ]]; then
-        mv "$installed_app" "$previous_app" || fail "Could not move the installed Broadcast.app aside; it is unchanged."
+        trash "$installed_app" || fail "Could not move the old Broadcast.app to the Trash; it is unchanged."
     fi
-    if ! mv "$staged_app" "$installed_app"; then
-        [[ -d "$previous_app" ]] && mv "$previous_app" "$installed_app"
-        fail "Could not put the new Broadcast.app in place; the previous copy is back."
-    fi
-    rm -rf "$previous_app"
+    mv "$staging_dir/Broadcast.app" "$installed_app" \
+        || fail "Could not put the new Broadcast.app in place. The previous copy is in the Trash; put it back from there."
 }
 
-restore_interrupted_install
 require_secrets
+take_install_lock
 build_app
-bundle_id="$(plist_value CFBundleIdentifier)"
+bundle_id="$(bundle_identifier "$built_app")"
+require_replaceable_install
 sign_app
 quit_running_app
 install_app
