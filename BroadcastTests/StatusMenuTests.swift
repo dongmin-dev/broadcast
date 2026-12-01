@@ -1,4 +1,5 @@
 import AppKit
+import BroadcastCore
 import Testing
 @testable import Broadcast
 
@@ -88,48 +89,81 @@ struct StatusMenuTests {
         #expect(!mute.isEnabled)
     }
 
-    @Test func storeAppliesSnoozeMuteAndMasterSwitch() throws {
-        let suite = "BroadcastTests.menuStore.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = timeZone
-        var now = date(9, 0)
-        let store = MenuStateStore(defaults: defaults, calendar: calendar, now: { now })
-        var published: [StatusMenuModel] = []
-        store.onChange = { published.append($0) }
-
-        store.setMeetings([
-            .init(id: "late", title: "Planning", start: date(15, 0)),
-            .init(id: "early", title: "Standup", start: date(9, 30)),
-            .init(id: "past", title: "Breakfast", start: date(8, 0)),
-        ])
-        #expect(store.model.meetings.map(\.id) == ["early", "late"])
-        #expect(store.model.indicator == .normal)
-
-        store.toggleSnooze(meetingID: "late")
-        #expect(store.model.meetings.last?.isSnoozed == true)
-        store.toggleSnooze(meetingID: "late")
-        #expect(store.model.meetings.last?.isSnoozed == false)
-
-        store.mutedForToday = true
-        #expect(store.model.indicator == .mutedToday)
-        now = date(23, 59)
-        #expect(store.mutedForToday)
-        let firstMinutesOfNextDay = date(23, 59).addingTimeInterval(120)
-        now = firstMinutesOfNextDay
-        #expect(!store.mutedForToday)
-        #expect(store.model.meetings.isEmpty)
-
-        store.alarmsEnabled = false
-        #expect(store.model.indicator == .alarmsOff)
-        #expect(published.count >= 5)
+    @Test func timesAreReformattedAfterATimeZoneChange() throws {
+        let model = StatusMenuModel(meetings: [.init(id: "a", title: "Standup", start: date(9, 30))])
+        let controller = StatusMenuController(model: model, actions: .init(), locale: locale, timeZone: timeZone)
+        #expect(try #require(controller.menu.items.first { $0.title.hasSuffix("Standup") }).title.hasPrefix("9:30"))
+        controller.timeZone = TimeZone(identifier: "Asia/Tokyo")!
+        #expect(try #require(controller.menu.items.first { $0.title.hasSuffix("Standup") }).title.hasPrefix("6:30"))
     }
 
-    @Test func stubMeetingsStayWithinToday() {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = timeZone
-        #expect(StubMeetings.rest(ofDayAfter: date(9, 0), calendar: calendar).count == 3)
-        #expect(StubMeetings.rest(ofDayAfter: date(23, 50), calendar: calendar).isEmpty)
+    @Test func meetingSubmenuOffersJoinAndLiveRowsSaySo() throws {
+        let link = URL(string: "https://meet.google.com/abc-defg-hij")!
+        var joined: [URL] = []
+        var actions = StatusMenuController.Actions()
+        actions.joinMeeting = { joined.append($0) }
+        let model = StatusMenuModel(meetings: [.init(id: "a", title: "Standup", start: date(9, 30), link: link,
+                                                     isLive: true)])
+        let controller = StatusMenuController(model: model, actions: actions, locale: locale, timeZone: timeZone)
+        let row = try #require(controller.menu.items.first { $0.title.hasSuffix("Standup") })
+        #expect(row.subtitle == Title.liveSubtitle)
+        let join = try #require(row.submenu?.items.first)
+        #expect(join.title == Title.joinMeeting)
+        controller.joinMeeting(join)
+        #expect(joined == [link])
+    }
+
+    @Test func signedOutAndNotConfiguredOfferSetUpInsteadOfAnEmptyList() throws {
+        var setUps = 0
+        var actions = StatusMenuController.Actions()
+        actions.setUpCalendar = { setUps += 1 }
+        let controller = StatusMenuController(model: StatusMenuModel(notice: .notConfigured), actions: actions,
+                                              locale: locale, timeZone: timeZone)
+        let setUp = try #require(controller.menu.items.first { $0.title == Title.setUpCalendar })
+        #expect(setUp.subtitle == Title.setUpCalendarSubtitle)
+        #expect(setUp.isEnabled)
+        #expect(!titles(controller.menu).contains(Title.noMeetings))
+        controller.setUpCalendar()
+        #expect(setUps == 1)
+
+        controller.model.notice = .signedOut
+        #expect(titles(controller.menu).contains(Title.signIn))
+    }
+
+    @Test func syncProblemsAreOneQuietLine() throws {
+        let controller = StatusMenuController(
+            model: StatusMenuModel(notice: .offline(lastSynced: date(9, 41))), actions: .init(), locale: locale,
+            timeZone: timeZone)
+        let offline = try #require(controller.menu.items.first { $0.title == Title.offline })
+        #expect(!offline.isEnabled)
+        #expect(offline.subtitle?.hasPrefix("Showing meetings as of 9:41") == true)
+        #expect(titles(controller.menu).contains(Title.noMeetings))
+
+        controller.model.notice = .syncFailed("Google returned an error (HTTP 500).")
+        let failed = try #require(controller.menu.items.first { $0.title == Title.syncFailed })
+        #expect(failed.subtitle == "Google returned an error (HTTP 500).")
+        #expect(!failed.isEnabled)
+    }
+
+    @Test func noticeMapping() {
+        let synced = date(9, 0)
+        #expect(StatusMenuModel.notice(account: .notConfigured, problem: nil, lastSynced: nil) == .notConfigured)
+        #expect(StatusMenuModel.notice(account: .signedOut, problem: .offline, lastSynced: nil) == .signedOut)
+        #expect(StatusMenuModel.notice(account: .signingIn, problem: nil, lastSynced: nil) == nil)
+        #expect(StatusMenuModel.notice(account: .signedIn(email: nil), problem: nil, lastSynced: synced) == nil)
+        #expect(StatusMenuModel.notice(account: .signedIn(email: nil), problem: .offline, lastSynced: synced)
+            == .offline(lastSynced: synced))
+        #expect(StatusMenuModel.notice(account: .signedIn(email: nil), problem: .signInRequired, lastSynced: nil)
+            == .signedOut)
+        #expect(StatusMenuModel.notice(account: .signedIn(email: nil), problem: .failed("x"), lastSynced: nil)
+            == .syncFailed("x"))
+    }
+
+    @Test func rowsComeFromThePlannersTodayList() {
+        let meeting = makeMeeting("a", "A very long meeting title that goes on and on", start: date(9, 30))
+        let row = StatusMenuModel.Meeting(TodayMeeting(meeting: meeting, isSnoozed: true, isLive: false))
+        #expect(row.isSnoozed)
+        #expect(row.link == meeting.meetingLink)
+        #expect(row.menuTitle(locale: locale, timeZone: timeZone).hasSuffix("…"))
     }
 }

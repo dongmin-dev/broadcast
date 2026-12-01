@@ -5,14 +5,6 @@ import Testing
 @MainActor
 @Suite("Status item display and rendering")
 struct StatusItemTests {
-    @Test func countdownFormatting() {
-        #expect(StatusItemDisplay.countdownText(title: "Standup", remaining: 16) == "Standup in 0:16")
-        #expect(StatusItemDisplay.countdownText(title: "Standup", remaining: 15.2) == "Standup in 0:16")
-        #expect(StatusItemDisplay.countdownText(title: "Standup", remaining: 725) == "Standup in 12:05")
-        #expect(StatusItemDisplay.countdownText(title: "Standup", remaining: -3) == "Standup in 0:00")
-        #expect(StatusItemDisplay.liveText(title: "Standup") == "Standup is live!")
-    }
-
     @Test func fastBlinksClearlyFasterButUnderThreeFlashesPerSecond() throws {
         #expect(StatusItemDisplay.Flash.none.redToggleInterval == nil)
         let slow = try #require(StatusItemDisplay.Flash.slow.redToggleInterval)
@@ -42,7 +34,7 @@ struct StatusItemTests {
     @Test func countdownWidthDoesNotJitter() {
         let widths = (0...59).map {
             StatusItemRenderer.size(
-                for: StatusItemDisplay.countdownText(title: "Standup", remaining: TimeInterval($0)), height: 24).width
+                for: String(format: "Standup in 0:%02d", $0), height: 24).width
         }
         #expect(Set(widths).count == 1)
     }
@@ -85,53 +77,6 @@ struct StatusItemTests {
         #expect(StatusItemDisplay(indicator: .alarmsOff).accessibilityLabel == "Broadcast, Alarms off")
         #expect(StatusItemDisplay(indicator: .mutedToday).accessibilityLabel == "Broadcast, Alarms muted for today")
     }
-
-    #if DEBUG
-    @Test func demoAlarmPhases() {
-        #expect(DemoAlarm.display(remaining: 20) == StatusItemDisplay(text: "Standup in 0:20", flash: .none))
-        #expect(DemoAlarm.display(remaining: 8.4) == StatusItemDisplay(text: "Standup in 0:09", flash: .none))
-        #expect(DemoAlarm.display(remaining: 8) == StatusItemDisplay(text: "Standup in 0:08", flash: .slow))
-        #expect(DemoAlarm.display(remaining: 4) == StatusItemDisplay(text: "Standup in 0:04", flash: .slow))
-        #expect(DemoAlarm.display(remaining: 3) == StatusItemDisplay(text: "Standup in 0:03", flash: .fast))
-        #expect(DemoAlarm.display(remaining: 0.01) == StatusItemDisplay(text: "Standup in 0:01", flash: .fast))
-    }
-
-    @Test func liveTextUsesTheNormalLookWithoutRed() {
-        #expect(DemoAlarm.display(remaining: 0) == StatusItemDisplay(text: "Standup is live!", flash: .none))
-        #expect(DemoAlarm.display(remaining: -2) == StatusItemDisplay(text: "Standup is live!", flash: .none))
-    }
-
-    @Test func demoTicksLandOnSecondBoundaries() {
-        #expect(abs(DemoAlarm.nextTick(remaining: 7.05) - 0.052) < 0.0001)
-        #expect(DemoAlarm.nextTick(remaining: 7.5) == DemoAlarm.maxClockReadInterval)
-        #expect(DemoAlarm.nextTick(remaining: 7.0) == DemoAlarm.maxClockReadInterval)
-    }
-
-    @Test func demoIsScheduledFromTheAudioClock() {
-        let audio = FakeAlarmAudio()
-        var shown: [StatusItemDisplay] = []
-        let demo = DemoAlarm(audio: audio) { shown.append($0) }
-        demo.start()
-        #expect(audio.plays == [DemoAlarm.playbackStart(finalBeatOffset: audio.finalBeatOffset)])
-        #expect(DemoAlarm.playbackStart(finalBeatOffset: 90) == 70)
-
-        let lagBehindWallClock = 5.5
-        audio.audiblePosition = audio.finalBeatOffset - lagBehindWallClock
-        #expect(abs(demo.secondsUntilFinalBeat() - lagBehindWallClock) < 0.0001)
-        audio.audiblePosition = audio.finalBeatOffset
-        #expect(demo.secondsUntilFinalBeat() == 0)
-        #expect(DemoAlarm.display(remaining: demo.secondsUntilFinalBeat()).text == "Standup is live!")
-
-        let tuneEndedNaturally = false
-        audio.isPlaying = tuneEndedNaturally
-        #expect(demo.secondsUntilFinalBeat() <= 0)
-        #expect(demo.secondsUntilFinalBeat() > -0.5)
-
-        demo.stop()
-        #expect(audio.stops == 1)
-        #expect(shown.last == .idle)
-    }
-    #endif
 }
 
 @MainActor
@@ -165,3 +110,49 @@ private func whitePixels(_ rep: NSBitmapImageRep) -> Int {
     } }
     return count
 }
+
+@MainActor
+@Suite("Status item sizing")
+struct StatusItemSizingTests {
+    @Test func theItemGrowsBeforeTheCountdownIsDrawn() throws {
+        let surface = FakeStatusItemSurface()
+        let controller = StatusItemController(surface: surface, prefersSteady: { true })
+        let idleWidth = surface.length
+        surface.clear()
+
+        controller.display = StatusItemDisplay(text: "Standup in 0:20")
+
+        let grown = surface.length
+        #expect(grown > idleWidth)
+        #expect(surface.events == [.length(grown), .image(width: grown)])
+        #expect(surface.lastAccessibilityLabel == "Broadcast, Standup in 0:20")
+    }
+
+    @Test func theLengthAlwaysMatchesTheImage() {
+        let surface = FakeStatusItemSurface()
+        let controller = StatusItemController(surface: surface, prefersSteady: { true })
+        for display in [StatusItemDisplay(text: "Standup in 0:08", flash: .slow),
+                        StatusItemDisplay(text: "Standup is live!"), .idle] {
+            surface.clear()
+            controller.display = display
+            guard case .image(let width) = surface.events.last else {
+                Issue.record("no image shown")
+                continue
+            }
+            #expect(surface.length == ceil(width))
+            if let lengthIndex = surface.events.firstIndex(where: { if case .length = $0 { true } else { false } }) {
+                #expect(lengthIndex < surface.events.count - 1)
+            }
+        }
+    }
+
+    @Test func sameWidthUpdatesDoNotResize() {
+        let surface = FakeStatusItemSurface()
+        let controller = StatusItemController(surface: surface, prefersSteady: { true })
+        controller.display = StatusItemDisplay(text: "Standup in 0:20")
+        surface.clear()
+        controller.display = StatusItemDisplay(text: "Standup in 0:19")
+        #expect(surface.events.count == 1)
+    }
+}
+

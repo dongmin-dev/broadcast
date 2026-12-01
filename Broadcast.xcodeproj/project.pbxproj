@@ -6,6 +6,11 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		B0AD00000000000000000611 /* BroadcastCore in Frameworks */ = {isa = PBXBuildFile; productRef = B0AD00000000000000000621 /* BroadcastCore */; };
+		B0AD00000000000000000612 /* GoogleCalendarKit in Frameworks */ = {isa = PBXBuildFile; productRef = B0AD00000000000000000622 /* GoogleCalendarKit */; };
+/* End PBXBuildFile section */
+
 /* Begin PBXContainerItemProxy section */
 		B0AD00000000000000000301 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
@@ -43,6 +48,8 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				B0AD00000000000000000611 /* BroadcastCore in Frameworks */,
+				B0AD00000000000000000612 /* GoogleCalendarKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -106,6 +113,8 @@
 			);
 			name = Broadcast;
 			packageProductDependencies = (
+				B0AD00000000000000000621 /* BroadcastCore */,
+				B0AD00000000000000000622 /* GoogleCalendarKit */,
 			);
 			productName = Broadcast;
 			productReference = B0AD00000000000000000011 /* Broadcast.app */;
@@ -162,6 +171,10 @@
 			);
 			mainGroup = B0AD00000000000000000002;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				B0AD00000000000000000601 /* XCLocalSwiftPackageReference "Packages/BroadcastCore" */,
+				B0AD00000000000000000602 /* XCLocalSwiftPackageReference "Packages/GoogleCalendarKit" */,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = B0AD00000000000000000003 /* Products */;
 			projectDirPath = "";
@@ -397,6 +410,28 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		B0AD00000000000000000601 /* XCLocalSwiftPackageReference "Packages/BroadcastCore" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/BroadcastCore;
+		};
+		B0AD00000000000000000602 /* XCLocalSwiftPackageReference "Packages/GoogleCalendarKit" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/GoogleCalendarKit;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		B0AD00000000000000000621 /* BroadcastCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = BroadcastCore;
+		};
+		B0AD00000000000000000622 /* GoogleCalendarKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = GoogleCalendarKit;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = B0AD00000000000000000001 /* Project object */;
 }

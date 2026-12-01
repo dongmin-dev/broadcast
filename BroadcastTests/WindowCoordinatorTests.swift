@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import Testing
 @testable import Broadcast
 
@@ -120,9 +121,9 @@ struct WindowCoordinatorTests {
         #expect(app.policies == [.regular, .accessory])
     }
 
-    @Test func defaultWindowsHavePlaceholderContent() {
+    @Test func hostedWindowsAreFixedSizeAndTitled() {
         for kind in AppWindow.allCases {
-            let window = WindowCoordinator.makeDefaultWindow(for: kind)
+            let window = WindowCoordinator.makeWindow(for: kind, content: Text(kind.title).padding(40))
             #expect(window.title == kind.title)
             #expect(window.contentViewController != nil)
             #expect(!window.styleMask.contains(.miniaturizable))
@@ -144,7 +145,9 @@ struct WindowPlacementTests {
 
     @Test func firstOpenIsCentredAfterLayout() throws {
         defer { removeSavedFrames() }
-        let coordinator = WindowCoordinator(application: FakeApplication(), autosavePrefix: prefix)
+        let coordinator = WindowCoordinator(application: FakeApplication(), autosavePrefix: prefix) { kind in
+            WindowCoordinator.makeWindow(for: kind, content: Text(kind.title).frame(width: 300, height: 200))
+        }
         coordinator.open(.settings)
         defer { coordinator.close(.settings) }
         let window = try #require(coordinator.window(for: .settings))
@@ -156,7 +159,9 @@ struct WindowPlacementTests {
 
     @Test func reopenRestoresTheSavedPosition() throws {
         defer { removeSavedFrames() }
-        let coordinator = WindowCoordinator(application: FakeApplication(), autosavePrefix: prefix)
+        let coordinator = WindowCoordinator(application: FakeApplication(), autosavePrefix: prefix) { kind in
+            WindowCoordinator.makeWindow(for: kind, content: Text(kind.title).frame(width: 300, height: 200))
+        }
         coordinator.open(.settings)
         let first = try #require(coordinator.window(for: .settings))
         let screen = try #require(first.screen ?? NSScreen.main).visibleFrame
