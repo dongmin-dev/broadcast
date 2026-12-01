@@ -31,6 +31,9 @@ public final class GoogleAuth: AccessTokenProvider {
     @ObservationIgnored private var refreshGeneration = 0
     @ObservationIgnored private var signInTask: Task<Void, any Error>?
     @ObservationIgnored private var pendingRevocation: Task<Void, Never>?
+    @ObservationIgnored private var pendingGrantCleanup: Task<Void, Never>?
+    @ObservationIgnored private var identityBackfill: Task<Void, Never>?
+    @ObservationIgnored var identityLookupTimeout: Duration = .seconds(10)
     @ObservationIgnored private let store: any CredentialStore
     @ObservationIgnored private let endpoint: OAuthEndpoint
     @ObservationIgnored private let transport: any HTTPTransport
@@ -125,7 +128,7 @@ public final class GoogleAuth: AccessTokenProvider {
             await abandon(grant)
             throw error
         }
-        await revokeGrant(of: replaced, ifOtherAccountThan: newCredential)
+        await cleanUpGrant(of: replaced, replacedBy: newCredential)
     }
 
     private struct IssuedGrant: Sendable {
@@ -170,6 +173,17 @@ public final class GoogleAuth: AccessTokenProvider {
         apply(newCredential)
     }
 
+    private func cleanUpGrant(of replaced: StoredCredential?, replacedBy current: StoredCredential) async {
+        let previous = pendingGrantCleanup
+        let task = Task<Void, Never> {
+            await previous?.value
+            await revokeGrant(of: replaced, ifOtherAccountThan: current)
+        }
+        pendingGrantCleanup = task
+        await task.value
+        if pendingGrantCleanup == task { pendingGrantCleanup = nil }
+    }
+
     private func revokeGrant(of replaced: StoredCredential?, ifOtherAccountThan current: StoredCredential) async {
         guard let replaced, replaced.refreshToken != current.refreshToken, current.accountID != nil else { return }
         let replacedAccountID = await upgradedAccountID(of: replaced)
@@ -189,12 +203,21 @@ public final class GoogleAuth: AccessTokenProvider {
             if let known = grant.accountID { return known }
             return try? await endpoint.accountID(accessToken: grant.accessToken)
         }.value
-        let activeAccountID = await Task { await upgradedAccountID(of: active) }.value
+        let activeAccountID = await Task { await accountIDOfActiveSession(active) }.value
         if Self.differentAccounts(activeAccountID, newAccountID) {
             await revoke(grant.refreshToken)
         } else {
             Self.logger.notice("Abandoned grant may belong to the signed-in account; keeping it")
         }
+    }
+
+    private func accountIDOfActiveSession(_ active: StoredCredential) async -> String? {
+        if let id = active.accountID { return id }
+        if let id = try? await endpoint.accountID(accessToken: active.accessToken) { return id }
+        guard (try? await accessToken(forceRefresh: true, session: active.sessionID)) != nil else { return nil }
+        await identityBackfill?.value
+        guard let refreshed = credential, refreshed.sessionID == active.sessionID else { return nil }
+        return refreshed.accountID
     }
 
     private static func differentAccounts(_ a: String?, _ b: String?) -> Bool {
@@ -204,6 +227,7 @@ public final class GoogleAuth: AccessTokenProvider {
 
     public func signOut() async throws {
         signInTask?.cancel()
+        identityBackfill?.cancel()
         refreshTask?.cancel()
         refreshTask = nil
         refreshGeneration += 1
@@ -230,9 +254,16 @@ public final class GoogleAuth: AccessTokenProvider {
     }
 
     private func waitForPendingRevocations() async {
-        while let task = pendingRevocation {
-            await task.value
-            if pendingRevocation == task { pendingRevocation = nil }
+        while true {
+            if let cleanup = pendingGrantCleanup {
+                await cleanup.value
+                if pendingGrantCleanup == cleanup { pendingGrantCleanup = nil }
+            } else if let revocation = pendingRevocation {
+                await revocation.value
+                if pendingRevocation == revocation { pendingRevocation = nil }
+            } else {
+                return
+            }
         }
     }
 
@@ -278,15 +309,13 @@ public final class GoogleAuth: AccessTokenProvider {
             updated.accessTokenExpiry = now().addingTimeInterval(tokens.expiresIn)
             if let rotated = tokens.refreshToken { updated.refreshToken = rotated }
             if let scopes = tokens.scopes { updated.grantedScopes = scopes }
-            if updated.email == nil {
-                updated.email = try? await fetchAccountEmail(accessToken: updated.accessToken)
-            }
             if updated.accountID == nil {
-                updated.accountID = await accountID(for: tokens)
+                updated.accountID = tokens.subject(audience: configuration.clientID)
             }
             guard let active = credential else { throw GoogleCalendarError.notSignedIn }
             guard active.sessionID == current.sessionID else { throw GoogleCalendarError.sessionChanged }
             commitRefresh(updated)
+            backfillIdentity(of: updated)
             return updated
         } catch GoogleCalendarError.reauthenticationRequired {
             Self.logger.notice("Refresh token rejected; clearing the session")
@@ -295,6 +324,62 @@ public final class GoogleAuth: AccessTokenProvider {
                 apply(nil)
             }
             throw GoogleCalendarError.reauthenticationRequired
+        }
+    }
+
+    private struct Identity: Sendable {
+        var email: String?
+        var accountID: String?
+    }
+
+    private func backfillIdentity(of refreshed: StoredCredential) {
+        let needsEmail = refreshed.email == nil
+        let needsAccountID = refreshed.accountID == nil
+        guard needsEmail || needsAccountID else { return }
+        let accessToken = refreshed.accessToken
+        let session = refreshed.sessionID
+        let timeout = identityLookupTimeout
+        let endpoint = self.endpoint
+        let transport = self.transport
+        identityBackfill?.cancel()
+        identityBackfill = Task {
+            let identity = await Self.withTimeout(timeout) { () async -> Identity in
+                async let email: String? = needsEmail
+                    ? try? await Self.fetchAccountEmail(accessToken: accessToken, transport: transport) : nil
+                async let accountID: String? = needsAccountID
+                    ? (try? await endpoint.accountID(accessToken: accessToken)) ?? nil : nil
+                return await Identity(email: email, accountID: accountID)
+            }
+            guard let identity, !Task.isCancelled else { return }
+            commitIdentity(identity, session: session)
+        }
+    }
+
+    private func commitIdentity(_ identity: Identity, session: String) {
+        guard var active = credential, active.sessionID == session else { return }
+        let before = active
+        if active.email == nil { active.email = identity.email }
+        if active.accountID == nil { active.accountID = identity.accountID }
+        guard active != before else { return }
+        commitRefresh(active)
+    }
+
+    func identityBackfillFinished() async {
+        await identityBackfill?.value
+    }
+
+    private nonisolated static func withTimeout<T: Sendable>(
+        _ timeout: Duration, _ operation: @escaping @Sendable () async -> T
+    ) async -> T? {
+        await withTaskGroup(of: T?.self) { group in
+            group.addTask { await operation() }
+            group.addTask {
+                try? await Task.sleep(for: timeout)
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
         }
     }
 
@@ -314,6 +399,10 @@ public final class GoogleAuth: AccessTokenProvider {
     }
 
     private func fetchAccountEmail(accessToken: String) async throws -> String {
+        try await Self.fetchAccountEmail(accessToken: accessToken, transport: transport)
+    }
+
+    private nonisolated static func fetchAccountEmail(accessToken: String, transport: any HTTPTransport) async throws -> String {
         var request = URLRequest(url: GoogleEndpoints.calendarAPI.appending(path: "users/me/calendarList/primary"))
         request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Accept")

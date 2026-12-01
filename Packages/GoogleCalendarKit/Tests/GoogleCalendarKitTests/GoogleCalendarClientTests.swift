@@ -219,6 +219,17 @@ struct EventDecodingTests {
         #expect(event.end == utc("2027-03-15T04:00:00Z"))
     }
 
+    @Test("A cancelled all-day instance on a day that skips midnight ends at the end of that local day")
+    func cancelledAllDaySkippingMidnight() throws {
+        let saoPaulo = TimeZone(identifier: "America/Sao_Paulo")!
+        let page = try JSONDecoder().decode(EventsPage.self, from: json("""
+        {"items": [{"id": "d_20181104", "status": "cancelled", "recurringEventId": "d", "originalStartTime": {"date": "2018-11-04"}}]}
+        """))
+        let event = try #require(page.items?.first.flatMap { EventMapping.event(from: $0, calendarID: "c", allDayTimeZone: saoPaulo) })
+        #expect(event.start == utc("2018-11-04T03:00:00Z"))
+        #expect(event.end == utc("2018-11-05T02:00:00Z"))
+    }
+
     @Test("Deleted events without times are dropped")
     func deleted() throws {
         #expect(try decodeFixture()["deleted-no-times"] == nil)

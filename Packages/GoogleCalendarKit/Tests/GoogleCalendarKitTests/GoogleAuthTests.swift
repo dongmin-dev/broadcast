@@ -367,6 +367,7 @@ struct GoogleAuthTests {
         let (first, second) = try await (a, b)
         #expect(first.isEmpty && second.isEmpty)
         #expect(transport.requests(to: "oauth2.googleapis.com", path: "/token").count == 1)
+        await auth.identityBackfillFinished()
         #expect(auth.accountEmail == "me@example.com")
         #expect(try store.loadCredential()?.accessToken == "ya29.new")
     }
@@ -763,6 +764,144 @@ struct GoogleAuthIdentityTests {
         let auth = GoogleAuth(configuration: testConfiguration, store: store, transport: transport, userAgent: StubUserAgent())
         try await auth.signIn()
         #expect(revokedTokens(transport).isEmpty)
+    }
+}
+
+@MainActor
+@Suite("GoogleAuth identity backfill and grant cleanup")
+struct GoogleAuthBackfillTests {
+    private func identityGatedStub(_ gate: Gate) -> StubTransport {
+        StubTransport { request in
+            switch request.url?.path {
+            case "/token": return (200, [:], json(#"{"access_token":"ya29.new","expires_in":3600}"#))
+            case "/tokeninfo":
+                try await gate.wait()
+                return (200, [:], tokenInfo(sub: newAccountID))
+            case "/calendar/v3/users/me/calendarList/primary":
+                try await gate.wait()
+                return (200, [:], json(#"{"id":"me@example.com"}"#))
+            default: return (404, [:], Data())
+            }
+        }
+    }
+
+    @Test("A refresh commits and returns the new token before the identity lookup finishes, then backfills it")
+    func refreshReturnsBeforeIdentityLookup() async throws {
+        let store = InMemoryCredentialStore()
+        try store.saveCredential(signedInCredential(expiry: .distantPast, email: nil, accountID: nil))
+        let gate = Gate()
+        let auth = GoogleAuth(configuration: testConfiguration, store: store, transport: identityGatedStub(gate), userAgent: StubUserAgent())
+
+        #expect(try await auth.accessToken(forceRefresh: false) == "ya29.new")
+        let committed = try #require(try store.loadCredential())
+        #expect(committed.accessToken == "ya29.new")
+        #expect(committed.accountID == nil)
+
+        gate.open()
+        await auth.identityBackfillFinished()
+        let backfilled = try #require(try store.loadCredential())
+        #expect(backfilled.accountID == newAccountID)
+        #expect(backfilled.email == "me@example.com")
+        #expect(backfilled.accessToken == "ya29.new")
+        #expect(backfilled.sessionID == "session-stored")
+        #expect(auth.accountEmail == "me@example.com")
+    }
+
+    @Test("The identity backfill gives up after its timeout and leaves the session untouched")
+    func identityBackfillIsBounded() async throws {
+        let store = InMemoryCredentialStore()
+        try store.saveCredential(signedInCredential(expiry: .distantPast, email: nil, accountID: nil))
+        let auth = GoogleAuth(configuration: testConfiguration, store: store, transport: identityGatedStub(Gate()), userAgent: StubUserAgent())
+        auth.identityLookupTimeout = .milliseconds(50)
+
+        #expect(try await auth.accessToken(forceRefresh: false) == "ya29.new")
+        await auth.identityBackfillFinished()
+        let stored = try #require(try store.loadCredential())
+        #expect(stored.accountID == nil)
+        #expect(stored.accessToken == "ya29.new")
+        #expect(auth.isSignedIn)
+    }
+
+    @Test("An identity backfill that finishes after sign-out does not restore the session")
+    func identityBackfillOnlyUpdatesSameSession() async throws {
+        let store = InMemoryCredentialStore()
+        try store.saveCredential(signedInCredential(expiry: .distantPast, email: nil, accountID: nil))
+        let gate = Gate()
+        let auth = GoogleAuth(configuration: testConfiguration, store: store, transport: identityGatedStub(gate), userAgent: StubUserAgent())
+
+        _ = try await auth.accessToken(forceRefresh: false)
+        try await auth.signOut()
+        gate.open()
+        await auth.identityBackfillFinished()
+        #expect(try store.loadCredential() == nil)
+        #expect(!auth.isSignedIn)
+        #expect(auth.accountEmail == nil)
+    }
+
+    @Test("Identifying a legacy active session through a refresh keeps the rotated refresh token")
+    func legacyActiveLookupKeepsRotatedToken() async throws {
+        let store = InMemoryCredentialStore()
+        try store.saveCredential(signedInCredential(expiry: .distantFuture, accountID: nil))
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/token":
+                if formBody(request)["grant_type"] == "refresh_token" {
+                    #expect(formBody(request)["refresh_token"] == "1//stored")
+                    return (200, [:], json(#"{"access_token":"ya29.rotated","expires_in":3600,"refresh_token":"1//rotated","id_token":"\#(idToken(sub: newAccountID))"}"#))
+                }
+                return (200, [:], json(#"{"access_token":"a","expires_in":3600,"refresh_token":"r","scope":"https://www.googleapis.com/auth/calendar.calendarlist.readonly","id_token":"\#(idToken(sub: newAccountID))"}"#))
+            case "/tokeninfo": return (401, [:], Data())
+            case "/revoke": return (200, [:], Data())
+            default: return (200, [:], json(#"{"id":"me@example.com"}"#))
+            }
+        }
+        let auth = GoogleAuth(configuration: testConfiguration, store: store, transport: transport, userAgent: StubUserAgent())
+        await #expect(throws: GoogleCalendarError.missingScopes([GoogleAuthConfiguration.eventsReadOnlyScope])) {
+            try await auth.signIn()
+        }
+        #expect(revokedTokens(transport).isEmpty)
+        #expect(auth.isSignedIn)
+        let stored = try #require(try store.loadCredential())
+        #expect(stored.refreshToken == "1//rotated")
+        #expect(stored.sessionID == "session-stored")
+        #expect(stored.accountID == newAccountID)
+        #expect(try await auth.accessToken() == "ya29.rotated")
+    }
+
+    @Test("Signing out during an account switch still identifies and revokes the replaced grant")
+    func signOutDuringOldGrantLookup() async throws {
+        let store = InMemoryCredentialStore()
+        try store.saveCredential(signedInCredential(expiry: .distantFuture, refreshToken: "1//old", email: "old@example.com", accountID: nil))
+        let gate = Gate()
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/token": return (200, [:], tokenJSONWithIDToken(sub: newAccountID))
+            case "/tokeninfo":
+                try await gate.wait()
+                return (200, [:], tokenInfo(sub: storedAccountID))
+            case "/revoke": return (200, [:], Data())
+            default: return (200, [:], json(#"{"id":"me@example.com"}"#))
+            }
+        }
+        let auth = GoogleAuth(configuration: testConfiguration, store: store, transport: transport, userAgent: StubUserAgent())
+        let signIn = Task { try await auth.signIn() }
+        try await waitForRequest(transport, path: "/tokeninfo")
+        try await auth.signOut()
+        gate.open()
+        _ = try? await signIn.value
+        #expect(Set(revokedTokens(transport)) == ["1//refresh-1", "1//old"])
+        #expect(!auth.isSignedIn)
+        #expect(try store.loadCredential() == nil)
+    }
+}
+
+private final class Gate: Sendable {
+    private let isOpen = Mutex(false)
+    func open() { isOpen.withLock { $0 = true } }
+    func wait() async throws {
+        while !isOpen.withLock({ $0 }) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
     }
 }
 
