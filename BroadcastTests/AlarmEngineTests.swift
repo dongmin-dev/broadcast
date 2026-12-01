@@ -579,4 +579,19 @@ struct AlarmEngineTests {
         engine.setAlarmsEnabled(false)
         #expect(audio.stops == 0)
     }
+
+    @Test func anOutputChangeAfterTheFinalBeatWasHeardKeepsTheRingOut() throws {
+        at(1)
+        engine.setMeetings([standup])
+        audio.audiblePosition = audio.finalBeatOffset + 0.5
+        clock.now = start.addingTimeInterval(-0.5)
+        engine.evaluate()
+        #expect(text == "Standup is live!")
+        let heard = audio.audiblePosition
+        audio.changeOutput(latency: 0.3)
+        let resumed = try #require(audio.plays.last)
+        #expect(abs(resumed - (heard + 0.3)) < 0.001)
+        #expect(text == "Standup is live!")
+        #expect(engine.isPlaying)
+    }
 }

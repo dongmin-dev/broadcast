@@ -525,6 +525,20 @@ struct CalendarSyncTests {
         #expect(sync.meetings.first?.isDeclinedBySelf == true)
     }
 
+    @Test func onlyARequestThatReachedGoogleConfirmsTheSession() async {
+        var outcomes: [SyncProblem?] = []
+        sync.onSessionOutcome = { outcomes.append($0) }
+        settings.watchedCalendarIDs = []
+        await refresh()
+        #expect(outcomes.isEmpty)
+        settings.watchedCalendarIDs = ["me"]
+        await refresh(.wake)
+        #expect(outcomes == [nil])
+        settings.watchedCalendarIDs = nil
+        await refresh(.wake)
+        #expect(outcomes == [nil, nil])
+    }
+
     @Test func aRestoredSnapshotBringsBackMeetingsAndTheirCopies() async {
         settings.watchedCalendarIDs = ["me", "team"]
         source.enqueueEvents(.success([

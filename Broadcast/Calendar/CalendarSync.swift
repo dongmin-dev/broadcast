@@ -176,15 +176,15 @@ final class CalendarSync {
         isSyncing = true
         defer { isSyncing = false }
         let window = SyncWindow(now: startedAt, calendar: calendar())
+        var fetch = Fetch(source: source)
         do {
-            var fetch = Fetch(source: source)
             let events = try await fetchEvents(&fetch, in: window, generation: generation, retriesLeft: 1)
             let primary = await primaryCalendarID(&fetch, for: events)
             guard isCurrent(generation) else { return }
             lastSynced = startedAt
             setProblem(nil)
             replaceMeetings(MeetingMapping.attributed(from: events, primaryCalendarID: primary))
-            onSessionOutcome?(nil)
+            if fetch.reachedGoogle { onSessionOutcome?(nil) }
         } catch {
             guard isCurrent(generation), GoogleErrorText.shouldShow(error) else { return }
             let problem = SyncProblem(error)
@@ -198,15 +198,23 @@ final class CalendarSync {
     }
 
     private struct Fetch {
-        let source: any CalendarSource
+        private let source: any CalendarSource
         private(set) var listed: [GoogleCalendar]?
+        private(set) var reachedGoogle = false
 
         init(source: any CalendarSource) { self.source = source }
 
         mutating func calendars() async throws -> [GoogleCalendar] {
             let calendars = try await source.calendars()
             listed = calendars
+            reachedGoogle = true
             return calendars
+        }
+
+        mutating func events(in ids: Set<String>, window: SyncWindow) async throws -> [GoogleCalendarEvent] {
+            let events = try await source.events(in: ids, from: window.start, to: window.end)
+            if !ids.isEmpty { reachedGoogle = true }
+            return events
         }
     }
 
@@ -228,7 +236,7 @@ final class CalendarSync {
         var ids = chosen ?? []
         if chosen == nil { ids = CalendarSelection.defaultIDs(in: try await fetch.calendars()) }
         do {
-            return try await fetch.source.events(in: ids, from: window.start, to: window.end)
+            return try await fetch.events(in: ids, window: window)
         } catch GoogleCalendarError.sessionChanged where retriesLeft > 0 {
             return try await fetchEvents(&fetch, in: window, generation: generation, retriesLeft: retriesLeft - 1)
         } catch GoogleCalendarError.notFound where retriesLeft > 0 && chosen != nil {

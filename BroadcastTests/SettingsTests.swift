@@ -378,7 +378,8 @@ struct AccountDataOwnershipTests {
     @Test func aStoredSessionAtLaunchKeepsItsOwnData() {
         #expect(decide("a@x.com", "a@x.com", .launchWithStoredSession) == .keep(.known("a@x.com")))
         #expect(decide(nil, "a@x.com", .launchWithStoredSession) == .keep(.known("a@x.com")))
-        #expect(decide("unverified:S1", nil, .launchWithStoredSession) == .keep(.currentProvisional("unverified:S1")))
+        #expect(decide("unverified:S1", nil, .launchWithStoredSession)
+                == .checkSession(provisionalSessionID: "S1", ifSame: .known("unverified:S1"), ifDifferent: .newProvisional))
         #expect(decide(nil, nil, .launchWithStoredSession) == .keep(.newProvisional))
         #expect(decide("b@x.com", "a@x.com", .launchWithStoredSession) == .startOver(.known("a@x.com")))
         #expect(decide("a@x.com", nil, .launchWithStoredSession) == .startOver(.newProvisional))
@@ -386,7 +387,8 @@ struct AccountDataOwnershipTests {
     }
 
     @Test func aLateEmailPromotesTheProvisionalOwnerOfTheSameSession() {
-        let promote = Ownership.Decision.promoteIfSameSession(provisionalSessionID: "S1", email: "a@x.com")
+        let promote = Ownership.Decision.checkSession(provisionalSessionID: "S1", ifSame: .known("a@x.com"),
+                                                       ifDifferent: .known("a@x.com"))
         #expect(decide("unverified:S1", "a@x.com", .emailLearned) == promote)
         #expect(decide("unverified:S1", "a@x.com", .launchWithStoredSession) == promote)
         #expect(decide("a@x.com", "a@x.com", .emailLearned) == .keep(.known("a@x.com")))

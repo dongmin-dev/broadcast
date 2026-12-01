@@ -14,6 +14,7 @@ final class AppModel {
     var onSignInNeeded: (@MainActor () -> Void)?
     private var ownershipWork: [UUID: Task<Void, Never>] = [:]
     private var unboundProvisionalOwner: String?
+    private var meetingsAwaitOwnership = false
 
     init(
         settings: SettingsStore,
@@ -48,11 +49,14 @@ final class AppModel {
         calendars.onChange = { [weak self] in self?.sync.calendarSelectionChanged() }
         calendars.onSessionOutcome = { [weak self] problem in self?.sessionOutcome(problem) }
 
-        engine.setMeetings(sync.meetings)
         if account.isSignedIn {
+            meetingsAwaitOwnership = true
             adoptAccountData(email: account.email, moment: .launchWithStoredSession) { [weak self] _ in
+                self?.releaseMeetingsToEngine()
                 self?.resumeSync(.launch)
             }
+        } else {
+            engine.setMeetings(sync.meetings)
         }
         onChange?()
         if !account.isSignedIn { onSignInNeeded?() }
@@ -92,6 +96,7 @@ final class AppModel {
     }
 
     func signOut() async {
+        releaseMeetingsToEngine()
         let kept = currentAccountData
         sync.isActive = false
         forgetAccountData()
@@ -112,8 +117,15 @@ final class AppModel {
     }
 
     private func meetingsChanged(_ meetings: [Meeting]) {
+        guard !meetingsAwaitOwnership else { return }
         engine.setMeetings(meetings)
         onChange?()
+    }
+
+    private func releaseMeetingsToEngine() {
+        guard meetingsAwaitOwnership else { return }
+        meetingsAwaitOwnership = false
+        engine.setMeetings(sync.meetings)
     }
 
     private func signInEnded(succeeded: Bool) {
@@ -125,7 +137,9 @@ final class AppModel {
     private func sessionOutcome(_ problem: SyncProblem?) {
         switch problem {
         case .signInRequired: account.sessionWasRejected()
-        case nil: account.sessionWasAccepted()
+        case nil:
+            account.sessionWasAccepted()
+            bindUnboundProvisionalOwner()
         case .offline, .failed: break
         }
         onChange?()
@@ -140,10 +154,12 @@ final class AppModel {
         calendars.reset()
         if let signedIn {
             adoptAccountData(email: signedIn.email, moment: .newSignIn) { [weak self] _ in
+                self?.releaseMeetingsToEngine()
                 self?.resumeSync(.signedIn)
             }
         } else {
             sync.isActive = false
+            releaseMeetingsToEngine()
             onSignInNeeded?()
         }
         onChange?()
@@ -169,16 +185,23 @@ final class AppModel {
             forgetAccountData()
             adopt(owner)
             settled(false)
-        case .promoteIfSameSession(_, let email) where storedOwner == unboundProvisionalOwner:
-            settings.accountDataOwner = email
+        case .checkSession(_, let ifSame, _) where storedOwner == unboundProvisionalOwner:
+            adopt(ifSame)
             settled(true)
-        case .promoteIfSameSession(let provisionalSessionID, let email):
+        case .checkSession(let provisionalSessionID, let ifSame, let ifDifferent):
             track { [weak self] in
                 guard let self else { return }
                 let sameSession = await account.isCurrentSession(provisionalSessionID)
-                guard settings.accountDataOwner == storedOwner, account.email == email else { return }
-                if !sameSession { forgetAccountData() }
-                settings.accountDataOwner = email
+                guard settings.accountDataOwner == storedOwner, account.email == email else {
+                    releaseMeetingsToEngine()
+                    return
+                }
+                if sameSession {
+                    adopt(ifSame)
+                } else {
+                    forgetAccountData()
+                    adopt(ifDifferent)
+                }
                 settled(sameSession)
                 onChange?()
             }
@@ -190,15 +213,19 @@ final class AppModel {
         case .known(let owner):
             settings.accountDataOwner = owner
         case .newProvisional:
-            bindToCurrentSession(AccountDataOwnership.unverifiedPrefix + UUID().uuidString)
-        case .currentProvisional(let owner):
-            bindToCurrentSession(owner)
+            let placeholder = AccountDataOwnership.unverifiedPrefix + UUID().uuidString
+            settings.accountDataOwner = placeholder
+            unboundProvisionalOwner = placeholder
+            bindToCurrentSession(placeholder)
         }
     }
 
+    private func bindUnboundProvisionalOwner() {
+        guard let unbound = unboundProvisionalOwner, settings.accountDataOwner == unbound else { return }
+        bindToCurrentSession(unbound)
+    }
+
     private func bindToCurrentSession(_ provisionalOwner: String) {
-        settings.accountDataOwner = provisionalOwner
-        unboundProvisionalOwner = provisionalOwner
         track { [weak self] in
             guard let self, let sessionID = await account.currentSessionID(),
                   settings.accountDataOwner == provisionalOwner, account.status == .signedIn(email: nil)
@@ -255,13 +282,12 @@ enum AccountDataOwnership {
     enum Owner: Equatable {
         case known(String)
         case newProvisional
-        case currentProvisional(String)
     }
 
     enum Decision: Equatable {
         case keep(Owner)
         case startOver(Owner)
-        case promoteIfSameSession(provisionalSessionID: String, email: String)
+        case checkSession(provisionalSessionID: String, ifSame: Owner, ifDifferent: Owner)
     }
 
     static let unverifiedPrefix = "unverified:"
@@ -283,11 +309,15 @@ enum AccountDataOwnership {
         case (.newSignIn, let email?):
             return storedOwner == email ? .keep(.known(email)) : .startOver(.known(email))
         case (.launchWithStoredSession, nil), (.emailLearned, nil):
-            if let storedOwner, provisionalSessionID != nil { return .keep(.currentProvisional(storedOwner)) }
+            if let storedOwner, let provisionalSessionID {
+                return .checkSession(provisionalSessionID: provisionalSessionID, ifSame: .known(storedOwner),
+                                     ifDifferent: .newProvisional)
+            }
             return storedOwner == nil ? .keep(.newProvisional) : .startOver(.newProvisional)
         case (.launchWithStoredSession, let email?), (.emailLearned, let email?):
             if let provisionalSessionID {
-                return .promoteIfSameSession(provisionalSessionID: provisionalSessionID, email: email)
+                return .checkSession(provisionalSessionID: provisionalSessionID, ifSame: .known(email),
+                                     ifDifferent: .known(email))
             }
             return storedOwner == nil || storedOwner == email ? .keep(.known(email)) : .startOver(.known(email))
         }

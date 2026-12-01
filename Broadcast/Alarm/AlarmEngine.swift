@@ -237,7 +237,8 @@ final class AlarmEngine {
     private func resumeAfterOutputChange(heardPosition: TimeInterval) {
         guard let audio else { return }
         let wallNow = now()
-        if let current = playback, let meeting = currentMeeting(of: current), wallNow < meeting.start {
+        let finalBeatHeard = heardPosition + Self.finalBeatTolerance >= audio.finalBeatOffset
+        if !finalBeatHeard, let current = playback, let meeting = currentMeeting(of: current), wallNow < meeting.start {
             let expected = audio.finalBeatOffset - meeting.start.timeIntervalSince(wallNow)
             playback = audio.play(fromOffset: expected + audio.outputLatency)
                 ? Playback(meeting: meeting, isTest: current.isTest, audibleStartOffset: expected)

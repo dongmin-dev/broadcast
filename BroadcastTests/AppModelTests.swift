@@ -412,13 +412,26 @@ struct AppModelTests {
         model.setVolume(0.4)
 
         session.signInResult = .success("b@example.com")
-        source.enqueueEvents(.success(todaysEvents))
+        source.enqueueEvents(.success([makeEvent("b-sync", calendarID: "b@example.com", iCalUID: "b-sync@google.com",
+                                                 title: "B's Sync", start: standupStart)]))
+        let releaseBsFetch = Gate()
+        source.duringNextEventsFetch { await releaseBsFetch.wait() }
         await model.account.signIn()
         #expect(!model.settings.alarmSettings.isSnoozed(standup.id))
-        #expect(model.settings.plannerState.entries.isEmpty)
         #expect(model.settings.alarmSettings.alarmsEnabled)
         #expect(model.engine.isMutedForToday)
         #expect(model.settings.volume == 0.4)
+        let freshStateSeeingOnlyTheKeptSettings = AlarmPlanner.presentation(
+            meetings: [], now: clock.now, beatOffset: audio.finalBeatOffset, duration: audio.duration,
+            settings: model.settings.alarmSettings, state: AlarmPlannerState()).state
+        #expect(model.settings.plannerState == freshStateSeeingOnlyTheKeptSettings)
+        #expect(model.settings.plannerState != AlarmPlannerState())
+
+        releaseBsFetch.open()
+        await model.sync.finishPendingRefresh()
+        #expect(model.menuModel().meetings.map(\.title) == ["B's Sync"])
+        #expect(model.settings.plannerState.decision(for: standup.id) == nil)
+        #expect(storage.makeStore().plannerState.decision(for: standup.id) == nil)
     }
 
     @Test func accountsWithoutAKnownEmailNeverShareData() async {
@@ -427,12 +440,14 @@ struct AppModelTests {
         source.enqueueEvents(.success(todaysEvents))
         let first = makeModel()
         first.start()
+        await first.finishPendingOwnershipWork()
         await first.sync.finishPendingRefresh()
         first.settings.watchedCalendarIDs = ["me@example.com"]
         #expect(!first.sync.meetings.isEmpty)
 
         let relaunchedSameSession = makeModel()
         relaunchedSameSession.start()
+        await relaunchedSameSession.finishPendingOwnershipWork()
         #expect(!relaunchedSameSession.sync.meetings.isEmpty)
         #expect(relaunchedSameSession.settings.watchedCalendarIDs == ["me@example.com"])
         await relaunchedSameSession.sync.finishPendingRefresh()
@@ -576,5 +591,94 @@ struct AppModelTests {
         source.setCalendars(.success([calendar("me@example.com", "Me", primary: true)]))
         await model.calendars.load()
         #expect(!model.account.needsReauthentication)
+    }
+
+    @Test func aReplacementCredentialWithoutAnEmailDoesNotInheritTheProvisionalData() async throws {
+        session.isSignedIn = true
+        source.enqueueEvents(.success(todaysEvents))
+        let first = makeModel()
+        first.start()
+        await first.finishPendingOwnershipWork()
+        await first.sync.finishPendingRefresh()
+        first.settings.watchedCalendarIDs = ["me@example.com"]
+        let standup = try #require(first.menuModel().meetings.first)
+        first.engine.toggleSnooze(meetingID: standup.id)
+
+        session.sessionID = "replaced-session"
+        source.enqueueEvents(.failure(.offline))
+        let relaunched = makeModel()
+        relaunched.start()
+        await relaunched.finishPendingOwnershipWork()
+        await relaunched.sync.finishPendingRefresh()
+        #expect(relaunched.settings.watchedCalendarIDs == nil)
+        #expect(!relaunched.settings.alarmSettings.isSnoozed(standup.id))
+        #expect(relaunched.sync.meetings.isEmpty)
+        #expect(relaunched.settings.accountDataOwner
+                == AccountDataOwnership.provisionalOwner(sessionID: "replaced-session"))
+
+        session.accountEmail = "other@example.com"
+        source.enqueueEvents(.success([]))
+        relaunched.handle(.didWake)
+        await relaunched.sync.finishPendingRefresh()
+        await relaunched.finishPendingOwnershipWork()
+        #expect(relaunched.settings.accountDataOwner == "other@example.com")
+        #expect(relaunched.settings.watchedCalendarIDs == nil)
+    }
+
+    @Test func anotherSessionsCachedAlarmNeverStartsBeforeOwnershipIsChecked() async {
+        session.isSignedIn = true
+        source.enqueueEvents(.success(todaysEvents))
+        let first = makeModel()
+        first.start()
+        await first.finishPendingOwnershipWork()
+        await first.sync.finishPendingRefresh()
+        #expect(first.sync.meetings.map(\.title).contains("Standup"))
+
+        clock.now = standupStart.addingTimeInterval(-30)
+        session.sessionID = "replaced-session"
+        source.enqueueEvents(.failure(.offline))
+        let playsBefore = audio.plays.count
+        let relaunched = makeModel()
+        relaunched.start()
+        #expect(relaunched.engine.meetings.isEmpty)
+        #expect(relaunched.engine.display == .idle)
+        await relaunched.finishPendingOwnershipWork()
+        await relaunched.sync.finishPendingRefresh()
+        #expect(audio.plays.count == playsBefore)
+        #expect(relaunched.engine.meetings.isEmpty)
+        #expect(relaunched.engine.display == .idle)
+    }
+
+    @Test func theSameSessionsCachedAlarmStartsOnceOwnershipIsConfirmed() async {
+        session.isSignedIn = true
+        source.enqueueEvents(.success(todaysEvents))
+        let first = makeModel()
+        first.start()
+        await first.finishPendingOwnershipWork()
+        await first.sync.finishPendingRefresh()
+
+        clock.now = standupStart.addingTimeInterval(-30)
+        source.enqueueEvents(.failure(.offline))
+        let relaunched = makeModel()
+        relaunched.start()
+        await relaunched.finishPendingOwnershipWork()
+        #expect(relaunched.engine.meetings.map(\.title).contains("Standup"))
+        #expect(relaunched.engine.display.text == "Standup in 0:30")
+    }
+
+    @Test func aRefreshWithNothingToFetchKeepsAPickerReportedExpiry() async {
+        session.isSignedIn = true
+        session.accountEmail = "me@example.com"
+        let model = makeModel()
+        model.settings.watchedCalendarIDs = []
+        model.start()
+        await model.sync.finishPendingRefresh()
+        source.setCalendars(.failure(.unauthorized))
+        await model.calendars.load()
+        #expect(model.account.needsReauthentication)
+
+        model.handle(.didWake)
+        await model.sync.finishPendingRefresh()
+        #expect(model.account.needsReauthentication)
     }
 }
