@@ -178,7 +178,7 @@ opens again whenever you are signed out. Your browser opens Google's consent pag
    shows the error (for example a missing permission) under **Sign In with Google**.
 
 Tokens are stored in your login Keychain under the service `GoogleCalendarKit`.
-**Sign Out** in Settings revokes access at Google and deletes them. You can also remove
+**Sign Out** in Settings deletes them and asks Google to revoke access (if you are offline that request fails quietly, so check the page below). You can also remove
 access at <https://myaccount.google.com/permissions>.
 
 ## Troubleshooting
@@ -192,5 +192,5 @@ access at <https://myaccount.google.com/permissions>.
 | Signed out after about a week | Expected in testing mode (7-day refresh tokens). Sign in again. |
 | Calendar scopes missing from **Add or remove scopes** | Enable the Google Calendar API in the same project, or paste the scope URLs into **Manually add scopes** (step 3.6). |
 | Onboarding says **Google Sign-In Isn’t Set Up** / Settings says **Not Set Up** | `Config/Secrets.xcconfig` is missing or `GOOGLE_CLIENT_ID` is empty. Fill it in (step 5) and build or install again. |
-| macOS asks for your login keychain password so Broadcast can use `GoogleCalendarKit` | The token was saved by a build with a different signature, for example an Xcode Debug run. Enter the password and click **Always Allow**. Copies installed with `scripts/install.sh` share one signing requirement, so this does not come back after reinstalls. |
+| After an update, Broadcast asks you to sign in again, or macOS asks for your login keychain password for `GoogleCalendarKit` | The new build has a different signature from the one that saved your sign-in. Builds signed ad hoc (no Apple Development certificate in your keychain) change signature every time, so sign in again after each update. With an Apple Development certificate, `scripts/install.sh` signs every build the same way; enter the password once and click **Always Allow**. See README.md, Install. |
 | The browser never reaches the "response sent to the app" page | Another app or firewall blocked `127.0.0.1`, or the app lacks the `network.server` entitlement. |

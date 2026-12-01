@@ -83,32 +83,44 @@ scripts/install.sh
 
 It stops with a message if `Config/Secrets.xcconfig` is missing or `GOOGLE_CLIENT_ID` is
 empty, and it never prints the client ID or secret. Otherwise it builds the Release
-configuration into `build/install` (git-ignored), quits a running Broadcast, copies
-`Broadcast.app` to `/Applications` (replacing an older copy) and opens it. Run it again
-after pulling changes to update.
+configuration into `build/install` (git-ignored), quits a running Broadcast (it asks the
+app to quit, and stops it if it has not quit after ten seconds), copies `Broadcast.app` to
+`/Applications` and opens it. An older copy is kept aside until the new one is in place,
+and put back if that fails. Run the script again after pulling changes to update.
 
-The app keeps the project's ad hoc signing; the script only re-signs it with the
-designated requirement `identifier "dev.dongmin.Broadcast"`. macOS ties a Keychain item
-to the signature of the app that saved it, and an ad hoc signature otherwise changes with
-every build, so this is what lets each reinstall read the same sign-in without asking for
-your login password. Entitlements (sandbox, `network.client`, `network.server` for the
-sign-in listener) are kept and checked. If a build from Xcode saved your sign-in first,
-macOS asks once for the login keychain password; click **Always Allow**.
+**Signing and your Google sign-in.** Broadcast keeps its Google sign-in in the login
+Keychain, and macOS lets only an app with the same signature read it back silently.
+
+- If your keychain has an **Apple Development** certificate (Xcode creates one when you
+  add your Apple Account under Settings → Accounts), the script re-signs the app with it.
+  That signature stays the same from build to build, so you stay signed in across
+  updates.
+- If it has none, the app keeps the project's ad hoc signature, which changes with every
+  build. **After each update you will have to sign in to Google again** (macOS may first
+  ask for your login keychain password for `GoogleCalendarKit`; cancelling is fine). The
+  script prints a warning saying so.
+
+Either way the entitlements (sandbox, `network.client`, and `network.server` for the
+sign-in listener) are kept and checked. The first time an Apple Development copy runs
+after an ad hoc build signed you in, macOS may ask once for your login keychain password;
+click **Always Allow**.
 
 **Launch at login.** Turn on **Open at Login** in Settings → General in the installed
 copy. It registers `/Applications/Broadcast.app` with macOS (System Settings → General →
 Login Items & Extensions lists it), and stays on across reinstalls to the same place.
 
-**Uninstall.** Turn off **Open at Login** and choose **Sign Out** in Settings (this
-revokes Google's access and removes the token from the Keychain), quit Broadcast, then
-remove the app and its data:
+**Uninstall.** Turn off **Open at Login** and choose **Sign Out** in Settings, quit
+Broadcast, then remove the app and its data:
 
 ```sh
 rm -rf /Applications/Broadcast.app ~/Library/Containers/dev.dongmin.Broadcast
 ```
 
-If you skipped Sign Out, also delete the `GoogleCalendarKit` item in Keychain Access and
-remove Broadcast at <https://myaccount.google.com/permissions>.
+Sign Out always removes the token from your Keychain, but telling Google to revoke access
+is best effort: if you were offline it silently fails. So check
+<https://myaccount.google.com/permissions> and remove Broadcast there if it is still
+listed. If you skipped Sign Out, also delete the `GoogleCalendarKit` item in Keychain
+Access.
 
 ## How it works
 
