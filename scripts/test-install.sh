@@ -6,6 +6,10 @@ bundle_id="dev.dongmin.Broadcast"
 client_id="1234-test.apps.googleusercontent.com"
 client_secret="GOCSPX-test-secret-value"
 identity_hash="0123456789ABCDEF0123456789ABCDEF01234567"
+other_identity_hash="89ABCDEF0123456789ABCDEF0123456789ABCDEF"
+sandbox_entitlement="<key>com.apple.security.app-sandbox</key><true/>"
+client_entitlement="<key>com.apple.security.network.client</key><true/>"
+server_entitlement="<key>com.apple.security.network.server</key><true/>"
 debugger_entitlement="<key>com.apple.security.get-task-allow</key><true/>"
 failures=0
 
@@ -32,8 +36,10 @@ set_up() {
     fake_pid=""
     obeys_quit=true
     has_identity=true
-    extra_entitlements=""
+    installed_authority=""
+    entitlements="$sandbox_entitlement$client_entitlement$server_entitlement"
     built_client_id="$client_id"
+    built_bundle_id="$bundle_id"
     write_stubs
 }
 
@@ -45,14 +51,15 @@ app=\"\$dd/Build/Products/Release/Broadcast.app\"
 mkdir -p \"\$app/Contents/MacOS\"
 echo new >\"\$app/Contents/MacOS/Broadcast\"
 plutil -create xml1 \"\$app/Contents/Info.plist\"
-plutil -insert CFBundleIdentifier -string $bundle_id \"\$app/Contents/Info.plist\"
+plutil -insert CFBundleIdentifier -string $built_bundle_id \"\$app/Contents/Info.plist\"
 plutil -insert GoogleClientID -string '$built_client_id' \"\$app/Contents/Info.plist\""
     make_stub codesign "
 echo \"codesign \$*\" >>'$calls'
-[[ \$1 == -d ]] && echo '<plist><dict>$extra_entitlements<key>com.apple.security.app-sandbox</key><true/><key>com.apple.security.network.client</key><true/><key>com.apple.security.network.server</key><true/></dict></plist>'
+[[ \$1 == -d ]] && echo '<plist><dict>$entitlements</dict></plist>'
+[[ \$1 == -dvv && -n '$installed_authority' ]] && echo 'Authority=$installed_authority' >&2
 exit 0"
     if [[ $has_identity == true ]]; then
-        make_stub security "echo '  1) $identity_hash \"Apple Development: Owner (TEAM123456)\"'"
+        make_stub security "echo '  1) $other_identity_hash \"Apple Development: Other (OTHER12345)\"'; echo '  2) $identity_hash \"Apple Development: Owner (TEAM123456)\"'"
     else
         make_stub security "echo '     0 valid identities found'"
     fi
@@ -138,11 +145,12 @@ test_updates_running_broadcast() {
     set_up
     write_valid_secrets
     make_bundle "$apps/Broadcast.app" "$bundle_id" old
+    installed_authority="Apple Development: Owner (TEAM123456)"
     start_running_app "$bundle_id"
     run_install
     check "update succeeds" test "$status" -eq 0
     check "builds Release without Xcode's debugger entitlement" contains "$log" "-configuration Release -destination platform=macOS -derivedDataPath $repo/build/install CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO build"
-    check "signs with the Apple Development certificate" contains "$log" "codesign --force --sign $identity_hash --timestamp=none --preserve-metadata=identifier,entitlements,flags,runtime"
+    check "signs with the certificate that signed the installed app" contains "$log" "codesign --force --sign $identity_hash --timestamp=none --preserve-metadata=identifier,entitlements,flags,runtime"
     check "says the sign-in survives updates" contains "$output" "your Google sign-in survives updates"
     check "asks Broadcast to quit without waiting for a reply" contains "$log" "ignoring application responses -e tell application id \"$bundle_id\" to quit"
     check "Broadcast has quit" bash -c "! kill -0 $fake_pid 2>/dev/null"
@@ -227,13 +235,81 @@ test_refuses_to_replace_an_unreadable_app() {
 
 test_refuses_a_build_that_allows_debugging() {
     set_up
-    extra_entitlements="$debugger_entitlement"
+    entitlements="$debugger_entitlement$sandbox_entitlement$client_entitlement$server_entitlement"
     write_stubs
     write_valid_secrets
     run_install
     check "debuggable build exits non-zero" test "$status" -ne 0
     check "debuggable build is reported" contains "$output" "com.apple.security.get-task-allow"
     check "debuggable build is not installed" test ! -e "$apps/Broadcast.app"
+    tear_down
+}
+
+test_first_install_signs_with_first_certificate() {
+    set_up
+    write_valid_secrets
+    run_install
+    check "first install signs with the first certificate" contains "$log" "codesign --force --sign $other_identity_hash"
+    tear_down
+}
+
+test_warns_when_installed_signer_is_missing() {
+    set_up
+    installed_authority="Apple Development: Gone (GONE123456)"
+    write_stubs
+    write_valid_secrets
+    make_bundle "$apps/Broadcast.app" "$bundle_id" old
+    run_install
+    check "missing signer still installs" test "$status" -eq 0
+    check "missing signer warns about signing in again" contains "$output" "is not in your keychain. This update is signed differently, so you will have to sign in to Google again"
+    tear_down
+}
+
+test_refuses_a_build_with_another_bundle_identifier() {
+    set_up
+    built_bundle_id="com.example.Other"
+    write_stubs
+    write_valid_secrets
+    make_bundle "$apps/Broadcast.app" "com.example.Other" other
+    run_install
+    check "wrong build identifier exits non-zero" test "$status" -ne 0
+    check "wrong build identifier is reported" contains "$output" "bundle identifier is not $bundle_id"
+    check "wrong build identifier leaves the other app" test "$(installed_marker)" = other
+    tear_down
+}
+
+test_refuses_a_build_with_a_disabled_entitlement() {
+    set_up
+    entitlements="$sandbox_entitlement$client_entitlement<key>com.apple.security.network.server</key><false/>"
+    write_stubs
+    write_valid_secrets
+    run_install
+    check "disabled entitlement exits non-zero" test "$status" -ne 0
+    check "disabled entitlement is reported" contains "$output" "does not enable com.apple.security.network.server"
+    check "disabled entitlement is not installed" test ! -e "$apps/Broadcast.app"
+    tear_down
+}
+
+test_rechecks_destination_before_trashing() {
+    set_up
+    write_valid_secrets
+    make_stub ditto "/usr/bin/ditto \"\$@\" && mkdir -p '$apps/Broadcast.app/Contents/MacOS' && echo other >'$apps/Broadcast.app/Contents/MacOS/Broadcast' && plutil -create xml1 '$apps/Broadcast.app/Contents/Info.plist' && plutil -insert CFBundleIdentifier -string com.example.Other '$apps/Broadcast.app/Contents/Info.plist'"
+    run_install
+    check "late arrival exits non-zero" test "$status" -ne 0
+    check "late arrival is not trashed" lacks "$log" "trash"
+    check "late arrival is left in place" test "$(installed_marker)" = other
+    tear_down
+}
+
+test_reports_unwritable_destination() {
+    set_up
+    write_valid_secrets
+    chmod a-w "$apps"
+    run_install
+    chmod u+w "$apps"
+    check "unwritable destination exits non-zero" test "$status" -ne 0
+    check "unwritable destination is reported" contains "$output" "Cannot write to $apps"
+    check "unwritable destination is not called a running install" lacks "$output" "Another install"
     tear_down
 }
 
@@ -305,6 +381,12 @@ test_refuses_to_replace_another_app
 test_refuses_to_replace_an_unreadable_app
 test_refuses_a_build_that_allows_debugging
 test_refuses_to_run_while_another_install_holds_the_lock
+test_first_install_signs_with_first_certificate
+test_warns_when_installed_signer_is_missing
+test_refuses_a_build_with_another_bundle_identifier
+test_refuses_a_build_with_a_disabled_entitlement
+test_rechecks_destination_before_trashing
+test_reports_unwritable_destination
 test_failed_trash_leaves_old_app
 test_failed_promotion_points_at_trash
 test_empty_secret_warns_without_failing

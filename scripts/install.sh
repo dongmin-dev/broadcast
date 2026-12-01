@@ -6,6 +6,7 @@ secrets_file="$repo_root/Config/Secrets.xcconfig"
 setup_guide="docs/google-oauth-setup.md"
 derived_data="$repo_root/build/install"
 built_app="$derived_data/Build/Products/Release/Broadcast.app"
+bundle_id="dev.dongmin.Broadcast"
 install_dir="${BROADCAST_INSTALL_DIR:-/Applications}"
 installed_app="$install_dir/Broadcast.app"
 lock_dir="$install_dir/.Broadcast.install.lock"
@@ -32,7 +33,11 @@ require_secrets() {
 }
 
 take_install_lock() {
-    mkdir "$lock_dir" 2>/dev/null || fail "Another install into $install_dir is running. If none is, remove $lock_dir and try again."
+    if ! mkdir "$lock_dir" 2>/dev/null; then
+        [[ -d "$lock_dir" ]] && fail "Another install into $install_dir is running. If none is, remove $lock_dir and try again."
+        mkdir "$lock_dir" 2>&1 | sed 's/^/install.sh: /' >&2 || true
+        fail "Cannot write to $install_dir."
+    fi
     trap 'rm -rf "$lock_dir" ${staging_dir:+"$staging_dir"}' EXIT
 }
 
@@ -49,6 +54,8 @@ build_app() {
     [[ -d "$built_app" ]] || fail "xcodebuild finished but $built_app is missing."
     [[ -n "$(plutil -extract GoogleClientID raw -o - "$built_app/Contents/Info.plist" 2>/dev/null)" ]] \
         || fail "The built app has no Google client ID. Check Config/Secrets.xcconfig against $setup_guide."
+    [[ "$(bundle_identifier "$built_app")" == "$bundle_id" ]] \
+        || fail "The built app's bundle identifier is not $bundle_id. Remove local overrides of PRODUCT_BUNDLE_IDENTIFIER and run this script again."
 }
 
 require_replaceable_install() {
@@ -57,15 +64,41 @@ require_replaceable_install() {
         || fail "$installed_app is not Broadcast ($bundle_id), or its bundle identifier cannot be read. Move it away yourself and run this script again."
 }
 
-apple_development_identity() {
+apple_development_identities() {
     security find-identity -v -p codesigning 2>/dev/null \
-        | sed -nE 's/^[[:space:]]*[0-9]+\) ([0-9A-F]{40}) "Apple Development: .*"$/\1/p' \
-        | head -n 1
+        | sed -nE 's/^[[:space:]]*[0-9]+\) ([0-9A-F]{40}) "(Apple Development: .*)"$/\1 \2/p'
+}
+
+installed_signer() {
+    [[ -e "$installed_app" ]] || return 0
+    codesign -dvv "$installed_app" 2>&1 | sed -n 's/^Authority=\(Apple Development: .*\)$/\1/p' | head -n 1
+}
+
+signing_identity() {
+    local identities previous
+    identities="$(apple_development_identities)"
+    previous="$(installed_signer)"
+    if [[ -n "$previous" ]]; then
+        local matching
+        matching="$(awk -v name="$previous" '{ hash = $1; $1 = ""; if (substr($0, 2) == name) { print hash; exit } }' <<<"$identities")"
+        if [[ -n "$matching" ]]; then
+            echo "$matching"
+            return
+        fi
+        warn "The installed Broadcast was signed by \"$previous\", which is not in your keychain. This update is signed differently, so you will have to sign in to Google again."
+    fi
+    awk 'NR == 1 { print $1 }' <<<"$identities"
+}
+
+has_enabled_entitlement() {
+    local key="com\\.apple\\.security\\.${1//./\\.}"
+    [[ "$(plutil -type "$key" - <<<"$2" 2>/dev/null)" == bool ]] \
+        && [[ "$(plutil -extract "$key" raw -o - - <<<"$2" 2>/dev/null)" == true ]]
 }
 
 sign_app() {
     local identity
-    identity="$(apple_development_identity)"
+    identity="$(signing_identity)"
     if [[ -n "$identity" ]]; then
         say "Signing with your Apple Development certificate, so your Google sign-in survives updates"
         codesign --force --sign "$identity" --timestamp=none \
@@ -77,17 +110,17 @@ sign_app() {
     local entitlements entitlement
     entitlements="$(codesign -d --entitlements - --xml "$built_app" 2>/dev/null)"
     for entitlement in "${required_entitlements[@]}"; do
-        [[ "$entitlements" == *"<key>com.apple.security.$entitlement</key>"* ]] \
-            || fail "The signed app lacks the com.apple.security.$entitlement entitlement."
+        has_enabled_entitlement "$entitlement" "$entitlements" \
+            || fail "The signed app does not enable com.apple.security.$entitlement (it must be boolean true)."
     done
-    [[ "$entitlements" != *"<key>com.apple.security.get-task-allow</key>"* ]] \
+    ! has_enabled_entitlement get-task-allow "$entitlements" \
         || fail "The signed app still allows debugger access (com.apple.security.get-task-allow)."
 }
 
 broadcast_pids() {
     local pid executable
     for pid in $(pgrep -x Broadcast || true); do
-        executable="$(ps -o comm= -p "$pid" 2>/dev/null || true)"
+        executable="$(LC_ALL=en_US.UTF-8 ps -o comm= -p "$pid" 2>/dev/null || true)"
         [[ "$executable" == */Contents/MacOS/Broadcast ]] || continue
         [[ "$(bundle_identifier "${executable%/Contents/MacOS/Broadcast}")" == "$bundle_id" ]] && echo "$pid"
     done
@@ -118,6 +151,7 @@ install_app() {
     staging_dir="$(mktemp -d "$install_dir/.Broadcast.staging.XXXXXX")" || fail "Cannot write to $install_dir."
     ditto "$built_app" "$staging_dir/Broadcast.app" || fail "Could not copy Broadcast.app into $install_dir."
     if [[ -e "$installed_app" ]]; then
+        require_replaceable_install
         trash "$installed_app" || fail "Could not move the old Broadcast.app to the Trash; it is unchanged."
     fi
     mv "$staging_dir/Broadcast.app" "$installed_app" \
@@ -127,7 +161,6 @@ install_app() {
 require_secrets
 take_install_lock
 build_app
-bundle_id="$(bundle_identifier "$built_app")"
 require_replaceable_install
 sign_app
 quit_running_app

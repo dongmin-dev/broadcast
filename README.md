@@ -86,7 +86,9 @@ empty, and it never prints the client ID or secret. Otherwise it builds the Rele
 configuration into `build/install` (git-ignored) without Xcode's debugger entitlement,
 quits a running Broadcast (it asks the app to quit, and stops it if it has not quit after
 ten seconds), moves the old `/Applications/Broadcast.app` to the Trash, copies the new one
-there and opens it. It refuses to replace a `/Applications/Broadcast.app` whose bundle
+there and opens it. It refuses a build whose bundle identifier is not
+`dev.dongmin.Broadcast` or whose sandbox, `network.client` or `network.server`
+entitlement is not enabled, and it refuses to replace a `/Applications/Broadcast.app` whose bundle
 identifier is not `dev.dongmin.Broadcast` or cannot be read, and only one install runs at
 a time. Run the script again after pulling changes to update.
 
@@ -95,6 +97,8 @@ Keychain, and macOS lets only an app with the same signature read it back silent
 
 - If your keychain has an **Apple Development** certificate (Xcode creates one when you
   add your Apple Account under Settings → Accounts), the script re-signs the app with it.
+  With several, it uses the one that signed the installed copy, and warns if that one is
+  gone (you will then have to sign in to Google again once).
   That signature stays the same from build to build, so you stay signed in across
   updates.
 - If it has none, the app keeps the project's ad hoc signature, which changes with every
