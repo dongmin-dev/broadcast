@@ -48,9 +48,13 @@ public struct AlarmPlannerState: Codable, Sendable, Equatable, Hashable {
     struct BlockedPeriod: Codable, Sendable, Equatable, Hashable {
         var from: Date
         var to: Date?
+        var scheduledEnd: Date?
+        var endObservedAt: Date?
 
-        func contains(_ date: Date) -> Bool {
-            from <= date && to.map { date <= $0 } ?? true
+        var lastUnobservedMoment: Date? { endObservedAt ?? to }
+
+        func keptTuneSilent(startingAt date: Date) -> Bool {
+            from <= date && lastUnobservedMoment.map { date <= $0 } ?? true
         }
     }
 
@@ -89,30 +93,41 @@ public struct AlarmPlannerState: Codable, Sendable, Equatable, Hashable {
     }
 
     func tuneWasBlockedAtStart(of meeting: Meeting) -> Bool {
-        allAlarmsBlocked.contains { $0.contains(meeting.start) }
-            || snoozed[meeting.id, default: []].contains { $0.contains(meeting.start) }
+        allAlarmsBlocked.contains { $0.keptTuneSilent(startingAt: meeting.start) }
+            || snoozed[meeting.id, default: []].contains { $0.keptTuneSilent(startingAt: meeting.start) }
     }
 
     mutating func observe(_ settings: AlarmSettings, now: Date) {
-        Self.track(&allAlarmsBlocked, isBlocked: !settings.alarmsEnabled || settings.isMuted(at: now), now: now)
+        Self.track(&allAlarmsBlocked, isBlocked: !settings.alarmsEnabled || settings.isMuted(at: now),
+                   scheduledEnd: settings.alarmsEnabled ? settings.mutedThrough : nil, now: now)
         for id in Set(snoozed.keys).union(settings.snoozedMeetingIDs) {
-            Self.track(&snoozed[id, default: []], isBlocked: settings.isSnoozed(id), now: now)
+            Self.track(&snoozed[id, default: []], isBlocked: settings.isSnoozed(id), scheduledEnd: nil, now: now)
         }
     }
 
-    private static func track(_ periods: inout [BlockedPeriod], isBlocked: Bool, now: Date) {
-        let isOpen = periods.last.map { $0.to == nil } ?? false
-        if isBlocked, !isOpen {
-            periods.append(BlockedPeriod(from: now, to: nil))
-        } else if !isBlocked, isOpen {
-            periods[periods.count - 1].to = now
+    private static func track(_ periods: inout [BlockedPeriod], isBlocked: Bool, scheduledEnd: Date?, now: Date) {
+        if let open = periods.indices.last, periods[open].to == nil {
+            if let deadline = periods[open].scheduledEnd, deadline <= now {
+                periods[open].to = deadline
+                periods[open].endObservedAt = now
+            } else if !isBlocked {
+                periods[open].to = now
+            }
+        }
+        guard isBlocked else { return }
+        if let open = periods.indices.last, periods[open].to == nil {
+            periods[open].scheduledEnd = scheduledEnd
+        } else {
+            periods.append(BlockedPeriod(from: now, to: nil, scheduledEnd: scheduledEnd))
         }
     }
 
-    mutating func prune(now: Date, tail: TimeInterval) {
+    static let blockedPeriodRetention: TimeInterval = 86_400
+
+    mutating func prune(now: Date) {
         entries = entries.filter { $0.value.expires > now }
         func stillMatters(_ period: BlockedPeriod) -> Bool {
-            period.to.map { $0.addingTimeInterval(tail) > now } ?? true
+            period.lastUnobservedMoment.map { $0.addingTimeInterval(Self.blockedPeriodRetention) > now } ?? true
         }
         allAlarmsBlocked.removeAll { !stillMatters($0) }
         snoozed = snoozed.compactMapValues { periods in
@@ -192,7 +207,7 @@ public enum AlarmPlanner {
         let qualifying = sortedQualifying(meetings)
 
         var state = state
-        state.prune(now: now, tail: tail)
+        state.prune(now: now)
         state.observe(settings, now: now)
 
         var result = AlarmPresentation(nextMeeting: qualifying.first { $0.start > now })
