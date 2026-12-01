@@ -32,7 +32,8 @@ public final class GoogleAuth: AccessTokenProvider {
     @ObservationIgnored private var signInTask: Task<Void, any Error>?
     @ObservationIgnored private var pendingRevocation: Task<Void, Never>?
     @ObservationIgnored private var pendingGrantCleanup: Task<Void, Never>?
-    @ObservationIgnored private var identityBackfill: Task<Void, Never>?
+    @ObservationIgnored private var accountIDBackfill: Task<Void, Never>?
+    @ObservationIgnored private var emailBackfill: Task<Void, Never>?
     @ObservationIgnored var identityLookupTimeout: Duration = .seconds(10)
     @ObservationIgnored private let store: any CredentialStore
     @ObservationIgnored private let endpoint: OAuthEndpoint
@@ -203,8 +204,12 @@ public final class GoogleAuth: AccessTokenProvider {
             if let known = grant.accountID { return known }
             return try? await endpoint.accountID(accessToken: grant.accessToken)
         }.value
+        guard let newAccountID else {
+            if credential == nil { await revoke(grant.refreshToken) }
+            return
+        }
         let activeAccountID = await Task { await accountIDOfActiveSession(active) }.value
-        if Self.differentAccounts(activeAccountID, newAccountID) {
+        if credential == nil || Self.differentAccounts(activeAccountID, newAccountID) {
             await revoke(grant.refreshToken)
         } else {
             Self.logger.notice("Abandoned grant may belong to the signed-in account; keeping it")
@@ -215,7 +220,7 @@ public final class GoogleAuth: AccessTokenProvider {
         if let id = active.accountID { return id }
         if let id = try? await endpoint.accountID(accessToken: active.accessToken) { return id }
         guard (try? await accessToken(forceRefresh: true, session: active.sessionID)) != nil else { return nil }
-        await identityBackfill?.value
+        await accountIDBackfill?.value
         guard let refreshed = credential, refreshed.sessionID == active.sessionID else { return nil }
         return refreshed.accountID
     }
@@ -227,7 +232,8 @@ public final class GoogleAuth: AccessTokenProvider {
 
     public func signOut() async throws {
         signInTask?.cancel()
-        identityBackfill?.cancel()
+        accountIDBackfill?.cancel()
+        emailBackfill?.cancel()
         refreshTask?.cancel()
         refreshTask = nil
         refreshGeneration += 1
@@ -314,6 +320,8 @@ public final class GoogleAuth: AccessTokenProvider {
             }
             guard let active = credential else { throw GoogleCalendarError.notSignedIn }
             guard active.sessionID == current.sessionID else { throw GoogleCalendarError.sessionChanged }
+            updated.email = updated.email ?? active.email
+            updated.accountID = updated.accountID ?? active.accountID
             commitRefresh(updated)
             backfillIdentity(of: updated)
             return updated
@@ -327,45 +335,43 @@ public final class GoogleAuth: AccessTokenProvider {
         }
     }
 
-    private struct Identity: Sendable {
-        var email: String?
-        var accountID: String?
-    }
-
     private func backfillIdentity(of refreshed: StoredCredential) {
-        let needsEmail = refreshed.email == nil
-        let needsAccountID = refreshed.accountID == nil
-        guard needsEmail || needsAccountID else { return }
         let accessToken = refreshed.accessToken
         let session = refreshed.sessionID
         let timeout = identityLookupTimeout
-        let endpoint = self.endpoint
-        let transport = self.transport
-        identityBackfill?.cancel()
-        identityBackfill = Task {
-            let identity = await Self.withTimeout(timeout) { () async -> Identity in
-                async let email: String? = needsEmail
-                    ? try? await Self.fetchAccountEmail(accessToken: accessToken, transport: transport) : nil
-                async let accountID: String? = needsAccountID
-                    ? (try? await endpoint.accountID(accessToken: accessToken)) ?? nil : nil
-                return await Identity(email: email, accountID: accountID)
+        if refreshed.accountID == nil {
+            let endpoint = self.endpoint
+            accountIDBackfill?.cancel()
+            accountIDBackfill = Task {
+                let found = await Self.withTimeout(timeout) { try? await endpoint.accountID(accessToken: accessToken) }
+                guard let accountID = found ?? nil, !Task.isCancelled else { return }
+                updateSession(session) { $0.accountID = $0.accountID ?? accountID }
             }
-            guard let identity, !Task.isCancelled else { return }
-            commitIdentity(identity, session: session)
+        }
+        if refreshed.email == nil {
+            let transport = self.transport
+            emailBackfill?.cancel()
+            emailBackfill = Task {
+                let found = await Self.withTimeout(timeout) {
+                    try? await Self.fetchAccountEmail(accessToken: accessToken, transport: transport)
+                }
+                guard let email = found ?? nil, !Task.isCancelled else { return }
+                updateSession(session) { $0.email = $0.email ?? email }
+            }
         }
     }
 
-    private func commitIdentity(_ identity: Identity, session: String) {
+    private func updateSession(_ session: String, _ change: (inout StoredCredential) -> Void) {
         guard var active = credential, active.sessionID == session else { return }
         let before = active
-        if active.email == nil { active.email = identity.email }
-        if active.accountID == nil { active.accountID = identity.accountID }
+        change(&active)
         guard active != before else { return }
         commitRefresh(active)
     }
 
     func identityBackfillFinished() async {
-        await identityBackfill?.value
+        await accountIDBackfill?.value
+        await emailBackfill?.value
     }
 
     private nonisolated static func withTimeout<T: Sendable>(

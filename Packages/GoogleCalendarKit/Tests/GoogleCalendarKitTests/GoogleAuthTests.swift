@@ -895,6 +895,146 @@ struct GoogleAuthBackfillTests {
     }
 }
 
+@MainActor
+@Suite("GoogleAuth abandoned-grant cleanup and identity merging")
+struct GoogleAuthAbandonTests {
+    nonisolated private static let partialGrant = #"{"access_token":"ya29.partial","expires_in":3600,"refresh_token":"r","scope":"https://www.googleapis.com/auth/calendar.calendarlist.readonly"}"#
+
+    private func refreshRequests(_ transport: StubTransport) -> [URLRequest] {
+        transport.requests(to: "oauth2.googleapis.com", path: "/token").filter { formBody($0)["grant_type"] == "refresh_token" }
+    }
+
+    @Test("Signing out while cleanup identifies the legacy session revokes the abandoned grant")
+    func signOutDuringAbandonLookup() async throws {
+        let store = InMemoryCredentialStore()
+        try store.saveCredential(signedInCredential(expiry: .distantFuture, accountID: nil))
+        let gate = Gate()
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/token":
+                if formBody(request)["grant_type"] == "refresh_token" {
+                    try await gate.wait()
+                    return (200, [:], json(#"{"access_token":"ya29.late","expires_in":3600}"#))
+                }
+                return (200, [:], json(Self.partialGrant))
+            case "/tokeninfo":
+                let bearer = request.value(forHTTPHeaderField: "Authorization")
+                return bearer == "Bearer ya29.partial" ? (200, [:], tokenInfo(sub: newAccountID)) : (401, [:], Data())
+            case "/revoke": return (200, [:], Data())
+            default: return (200, [:], json(#"{"id":"me@example.com"}"#))
+            }
+        }
+        let auth = GoogleAuth(configuration: testConfiguration, store: store, transport: transport, userAgent: StubUserAgent())
+        let signIn = Task { try await auth.signIn() }
+        while refreshRequests(transport).isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        try await auth.signOut()
+        gate.open()
+        _ = try? await signIn.value
+        #expect(Set(revokedTokens(transport)) == ["1//stored", "r"])
+        #expect(!auth.isSignedIn)
+        #expect(try store.loadCredential() == nil)
+    }
+
+    @Test("Cleanup revokes another account's grant once tokeninfo answers, even while the email lookup hangs")
+    func accountIDBackfillDoesNotWaitForEmail() async throws {
+        let store = InMemoryCredentialStore()
+        try store.saveCredential(signedInCredential(expiry: .distantFuture, email: nil, accountID: nil))
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/token":
+                if formBody(request)["grant_type"] == "refresh_token" {
+                    return (200, [:], json(#"{"access_token":"ya29.fresh","expires_in":3600}"#))
+                }
+                return (200, [:], json(Self.partialGrant))
+            case "/tokeninfo":
+                switch request.value(forHTTPHeaderField: "Authorization") {
+                case "Bearer ya29.partial": return (200, [:], tokenInfo(sub: newAccountID))
+                case "Bearer ya29.fresh": return (200, [:], tokenInfo(sub: storedAccountID))
+                default: return (401, [:], Data())
+                }
+            case "/revoke": return (200, [:], Data())
+            case "/calendar/v3/users/me/calendarList/primary"
+                where request.value(forHTTPHeaderField: "Authorization") == "Bearer ya29.fresh":
+                try await Task.sleep(for: .seconds(60))
+                return (200, [:], json(#"{"id":"old@example.com"}"#))
+            default: return (200, [:], json(#"{"id":"me@example.com"}"#))
+            }
+        }
+        let auth = GoogleAuth(configuration: testConfiguration, store: store, transport: transport, userAgent: StubUserAgent())
+        auth.identityLookupTimeout = .milliseconds(300)
+        await #expect(throws: GoogleCalendarError.missingScopes([GoogleAuthConfiguration.eventsReadOnlyScope])) {
+            try await auth.signIn()
+        }
+        #expect(revokedTokens(transport) == ["r"])
+        await auth.identityBackfillFinished()
+        let stored = try #require(try store.loadCredential())
+        #expect(stored.accountID == storedAccountID)
+        #expect(stored.email == nil)
+        #expect(stored.accessToken == "ya29.fresh")
+    }
+
+    @Test("Cleanup of a grant without a known account ID does not refresh the signed-in session")
+    func unknownAbandonedGrantSkipsActiveLookup() async throws {
+        let store = InMemoryCredentialStore()
+        try store.saveCredential(signedInCredential(expiry: .distantFuture, accountID: nil))
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/token":
+                if formBody(request)["grant_type"] == "refresh_token" {
+                    return (400, [:], json(#"{"error":"invalid_grant"}"#))
+                }
+                return (200, [:], json(Self.partialGrant))
+            case "/tokeninfo": return (200, [:], tokenInfo(sub: nil))
+            case "/revoke": return (200, [:], Data())
+            default: return (200, [:], json(#"{"id":"me@example.com"}"#))
+            }
+        }
+        let auth = GoogleAuth(configuration: testConfiguration, store: store, transport: transport, userAgent: StubUserAgent())
+        await #expect(throws: GoogleCalendarError.missingScopes([GoogleAuthConfiguration.eventsReadOnlyScope])) {
+            try await auth.signIn()
+        }
+        #expect(refreshRequests(transport).isEmpty)
+        #expect(revokedTokens(transport).isEmpty)
+        #expect(auth.isSignedIn)
+        #expect(try store.loadCredential()?.refreshToken == "1//stored")
+    }
+
+    @Test("A refresh that overlaps the previous identity backfill keeps the backfilled email and account ID")
+    func secondRefreshKeepsBackfilledIdentity() async throws {
+        let store = InMemoryCredentialStore()
+        try store.saveCredential(signedInCredential(expiry: .distantPast, email: nil, accountID: nil))
+        let gate = Gate()
+        let refreshes = Recorder<Int>()
+        let transport = StubTransport { request in
+            let firstToken = request.value(forHTTPHeaderField: "Authorization") == "Bearer ya29.one"
+            switch request.url?.path {
+            case "/token":
+                if refreshes.record(1) == 1 { return (200, [:], json(#"{"access_token":"ya29.one","expires_in":3600}"#)) }
+                try await gate.wait()
+                return (200, [:], json(#"{"access_token":"ya29.two","expires_in":3600}"#))
+            case "/tokeninfo":
+                return firstToken ? (200, [:], tokenInfo(sub: newAccountID)) : (401, [:], Data())
+            case "/calendar/v3/users/me/calendarList/primary":
+                return firstToken ? (200, [:], json(#"{"id":"me@example.com"}"#)) : (401, [:], Data())
+            default: return (404, [:], Data())
+            }
+        }
+        let auth = GoogleAuth(configuration: testConfiguration, store: store, transport: transport, userAgent: StubUserAgent())
+        #expect(try await auth.accessToken() == "ya29.one")
+        let second = Task { try await auth.accessToken(forceRefresh: true) }
+        while refreshes.values.count < 2 { try await Task.sleep(for: .milliseconds(5)) }
+        await auth.identityBackfillFinished()
+        gate.open()
+        #expect(try await second.value == "ya29.two")
+        await auth.identityBackfillFinished()
+        let stored = try #require(try store.loadCredential())
+        #expect(stored.accessToken == "ya29.two")
+        #expect(stored.accountID == newAccountID)
+        #expect(stored.email == "me@example.com")
+        #expect(auth.accountEmail == "me@example.com")
+    }
+}
+
 private final class Gate: Sendable {
     private let isOpen = Mutex(false)
     func open() { isOpen.withLock { $0 = true } }
