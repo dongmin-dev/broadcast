@@ -19,6 +19,20 @@ public enum AudioCommand: Sendable, Equatable {
     }
 }
 
+public struct AlarmTune: Codable, Sendable, Equatable, Hashable {
+    public var meetingID: Meeting.ID
+    public var meetingStart: Date
+
+    public init(meetingID: Meeting.ID, meetingStart: Date) {
+        self.meetingID = meetingID
+        self.meetingStart = meetingStart
+    }
+
+    public init(_ meeting: Meeting) {
+        self.init(meetingID: meeting.id, meetingStart: meeting.start)
+    }
+}
+
 public struct AlarmPlannerState: Codable, Sendable, Equatable, Hashable {
     public enum Decision: String, Codable, Sendable {
         case sound
@@ -31,9 +45,35 @@ public struct AlarmPlannerState: Codable, Sendable, Equatable, Hashable {
         public var expires: Date
     }
 
-    public private(set) var entries: [Meeting.ID: Entry]
+    struct BlockedPeriod: Codable, Sendable, Equatable, Hashable {
+        var from: Date
+        var to: Date?
 
-    public init() { entries = [:] }
+        func contains(_ date: Date) -> Bool {
+            from <= date && to.map { date <= $0 } ?? true
+        }
+    }
+
+    public private(set) var entries: [Meeting.ID: Entry]
+    private(set) var allAlarmsBlocked: [BlockedPeriod]
+    private(set) var snoozed: [Meeting.ID: [BlockedPeriod]]
+
+    public init() {
+        entries = [:]
+        allAlarmsBlocked = []
+        snoozed = [:]
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case entries, allAlarmsBlocked, snoozed
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        entries = try container.decode([Meeting.ID: Entry].self, forKey: .entries)
+        allAlarmsBlocked = try container.decodeIfPresent([BlockedPeriod].self, forKey: .allAlarmsBlocked) ?? []
+        snoozed = try container.decodeIfPresent([Meeting.ID: [BlockedPeriod]].self, forKey: .snoozed) ?? [:]
+    }
 
     public func decision(for meetingID: Meeting.ID) -> Decision? {
         entries[meetingID]?.decision
@@ -48,8 +88,37 @@ public struct AlarmPlannerState: Codable, Sendable, Equatable, Hashable {
         entries[meeting.id] = Entry(decision: decision, start: meeting.start, expires: expires)
     }
 
-    mutating func prune(now: Date) {
+    func tuneWasBlockedAtStart(of meeting: Meeting) -> Bool {
+        allAlarmsBlocked.contains { $0.contains(meeting.start) }
+            || snoozed[meeting.id, default: []].contains { $0.contains(meeting.start) }
+    }
+
+    mutating func observe(_ settings: AlarmSettings, now: Date) {
+        Self.track(&allAlarmsBlocked, isBlocked: !settings.alarmsEnabled || settings.isMuted(at: now), now: now)
+        for id in Set(snoozed.keys).union(settings.snoozedMeetingIDs) {
+            Self.track(&snoozed[id, default: []], isBlocked: settings.isSnoozed(id), now: now)
+        }
+    }
+
+    private static func track(_ periods: inout [BlockedPeriod], isBlocked: Bool, now: Date) {
+        let isOpen = periods.last.map { $0.to == nil } ?? false
+        if isBlocked, !isOpen {
+            periods.append(BlockedPeriod(from: now, to: nil))
+        } else if !isBlocked, isOpen {
+            periods[periods.count - 1].to = now
+        }
+    }
+
+    mutating func prune(now: Date, tail: TimeInterval) {
         entries = entries.filter { $0.value.expires > now }
+        func stillMatters(_ period: BlockedPeriod) -> Bool {
+            period.to.map { $0.addingTimeInterval(tail) > now } ?? true
+        }
+        allAlarmsBlocked.removeAll { !stillMatters($0) }
+        snoozed = snoozed.compactMapValues { periods in
+            let kept = periods.filter(stillMatters)
+            return kept.isEmpty ? nil : kept
+        }
     }
 }
 
@@ -61,6 +130,7 @@ public struct AlarmPresentation: Sendable, Equatable {
     public var nextWakeDate: Date?
     public var focusedMeetingID: Meeting.ID?
     public var state: AlarmPlannerState
+    public var audioTune: AlarmTune?
 
     public init(
         text: String? = nil,
@@ -69,7 +139,8 @@ public struct AlarmPresentation: Sendable, Equatable {
         nextMeeting: Meeting? = nil,
         nextWakeDate: Date? = nil,
         focusedMeetingID: Meeting.ID? = nil,
-        state: AlarmPlannerState = AlarmPlannerState()
+        state: AlarmPlannerState = AlarmPlannerState(),
+        audioTune: AlarmTune? = nil
     ) {
         self.text = text
         self.flash = flash
@@ -78,6 +149,7 @@ public struct AlarmPresentation: Sendable, Equatable {
         self.nextWakeDate = nextWakeDate
         self.focusedMeetingID = focusedMeetingID
         self.state = state
+        self.audioTune = audioTune
     }
 
     public var isIdle: Bool { text == nil }
@@ -112,14 +184,16 @@ public enum AlarmPlanner {
         duration: TimeInterval,
         settings: AlarmSettings = AlarmSettings(),
         state: AlarmPlannerState = AlarmPlannerState(),
-        playingMeetingID: Meeting.ID? = nil
+        playingMeetingID: Meeting.ID? = nil,
+        playingTune: AlarmTune? = nil
     ) -> AlarmPresentation {
         let beat = max(beatOffset, 0)
         let tail = max(duration - beat, 0)
         let qualifying = sortedQualifying(meetings)
 
         var state = state
-        state.prune(now: now)
+        state.prune(now: now, tail: tail)
+        state.observe(settings, now: now)
 
         var result = AlarmPresentation(nextMeeting: qualifying.first { $0.start > now })
 
@@ -137,7 +211,7 @@ public enum AlarmPlanner {
             return result
         }
 
-        let decisions = decide(qualifying, beat: beat, tail: tail, settings: settings, state: state)
+        let decisions = decide(qualifying, beat: beat, tail: tail, settings: settings, state: state, now: now)
 
         var countdownStart: Date?
         func windowStart(_ m: Meeting) -> Date { m.start.addingTimeInterval(-beat) }
@@ -154,13 +228,18 @@ public enum AlarmPlanner {
             let elapsed = beat - remaining
             result.text = "\(displayTitle(owner.title)) in \(formatMinutesSeconds(countdownSeconds(remaining)))"
             result.flash = flashStyle(remaining: remaining)
-            result.audio = owner.id == playingMeetingID
+            let ownerTuneIsPlaying = playingTune.map { $0 == AlarmTune(owner) } ?? (owner.id == playingMeetingID)
+            result.audio = ownerTuneIsPlaying
                 ? .keepPlaying(meetingID: owner.id)
                 : .play(offset: playbackOffset(elapsedInWindow: elapsed), meetingID: owner.id)
+            result.audioTune = AlarmTune(owner)
             result.focusedMeetingID = owner.id
             countdownStart = owner.start
         } else {
-            if let ringingOutOwner = owner { result.audio = .keepPlaying(meetingID: ringingOutOwner.id) }
+            if let ringingOutOwner = owner, playingTune.map({ $0 == AlarmTune(ringingOutOwner) }) ?? true {
+                result.audio = .keepPlaying(meetingID: ringingOutOwner.id)
+                result.audioTune = AlarmTune(ringingOutOwner)
+            }
             if let (quiet, _) = zip(qualifying, decisions).first(where: { m, d in d == .silent && inWindow(m) }) {
                 let seconds = countdownSeconds(quiet.start.timeIntervalSince(now))
                 result.text = "\(displayTitle(quiet.title)) in \(seconds) \(seconds == 1 ? "second" : "seconds")..."
@@ -202,8 +281,14 @@ public enum AlarmPlanner {
 
     static func decide(
         _ qualifying: [Meeting], beat: TimeInterval, tail: TimeInterval,
-        settings: AlarmSettings, state: AlarmPlannerState
+        settings: AlarmSettings, state: AlarmPlannerState, now: Date = .distantPast
     ) -> [AlarmPlannerState.Decision?] {
+        func tuneNeverPlayed(_ m: Meeting) -> Bool { m.start <= now && state.tuneWasBlockedAtStart(of: m) }
+        func tuneSpan(_ m: Meeting) -> Range<Date> { m.start.addingTimeInterval(-beat)..<m.start.addingTimeInterval(tail) }
+        let committedTunes = qualifying.filter { m in
+            !settings.isSnoozed(m.id) && !tuneNeverPlayed(m) && state.entry(for: m)?.decision == .sound
+        }
+
         var decisions: [AlarmPlannerState.Decision?] = []
         decisions.reserveCapacity(qualifying.count)
         var countStartedByWindowStart = 0
@@ -217,12 +302,15 @@ public enum AlarmPlanner {
             }
             guard !settings.isSnoozed(m.id) else { decisions.append(nil); continue }
             let decision: AlarmPlannerState.Decision
-            if let remembered = state.entry(for: m) {
+            if tuneNeverPlayed(m) {
+                decision = .silent
+            } else if let remembered = state.entry(for: m) {
                 decision = remembered.decision
             } else {
                 let otherMeetingInProgress = windowStart < latestEndOfStartedMeetings
                 let otherTunePlaying = windowStart < lastSoundingTuneRingsOutAt
-                decision = otherMeetingInProgress || otherTunePlaying ? .silent : .sound
+                let overlapsCommittedTune = committedTunes.contains { $0 != m && tuneSpan($0).overlaps(tuneSpan(m)) }
+                decision = otherMeetingInProgress || otherTunePlaying || overlapsCommittedTune ? .silent : .sound
             }
             if decision == .sound {
                 lastSoundingTuneRingsOutAt = max(lastSoundingTuneRingsOutAt, m.start.addingTimeInterval(tail))
@@ -237,10 +325,10 @@ public enum AlarmPlanner {
         now: Date, beat: TimeInterval, tail: TimeInterval, in state: inout AlarmPlannerState
     ) {
         for (m, decision) in zip(qualifying, decisions) {
-            guard let decision, state.entry(for: m) == nil else { continue }
-            let alarmOver = decision == .sound ? m.start.addingTimeInterval(tail) : m.start
-            if m.start.addingTimeInterval(-beat) <= now && now < alarmOver {
-                state.record(decision, for: m, expires: alarmOver)
+            guard let decision, state.entry(for: m)?.decision != decision else { continue }
+            let alarmOver = m.start.addingTimeInterval(tail)
+            if m.start.addingTimeInterval(-beat) <= now && now < max(m.start, alarmOver) {
+                state.record(decision, for: m, expires: max(m.start, alarmOver))
             }
         }
     }

@@ -47,4 +47,8 @@ extension Meeting {
     public func isInProgress(at date: Date) -> Bool {
         start <= date && date < end
     }
+
+    public var presentationEnd: Date {
+        max(end, start.addingTimeInterval(AlarmPlanner.liveDuration))
+    }
 }

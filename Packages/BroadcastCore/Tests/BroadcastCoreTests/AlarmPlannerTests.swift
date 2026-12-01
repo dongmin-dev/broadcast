@@ -19,10 +19,11 @@ private func mtg(_ id: String, _ title: String? = nil, at startOffset: TimeInter
 private func at(_ seconds: TimeInterval) -> Date { base.addingTimeInterval(seconds) }
 
 private func plan(_ meetings: [Meeting], _ now: TimeInterval, playing: String? = nil,
+                  playingTune: AlarmTune? = nil,
                   settings: AlarmSettings = AlarmSettings(),
                   state: AlarmPlannerState = AlarmPlannerState()) -> AlarmPresentation {
     AlarmPlanner.presentation(meetings: meetings, now: at(now), beatOffset: beat, duration: duration,
-                              settings: settings, state: state, playingMeetingID: playing)
+                              settings: settings, state: state, playingMeetingID: playing, playingTune: playingTune)
 }
 
 private func userVisibleFields(_ p: AlarmPresentation) -> [String] {
@@ -345,10 +346,139 @@ private func userVisibleFields(_ p: AlarmPresentation) -> [String] {
         #expect(AlarmPlanner.decide([moved], beat: beat, tail: tail, settings: AlarmSettings(), state: s) == [.sound])
     }
 
+    @Test func activeOwnerKeepsSoundWhenRefreshAddsEarlierMeetingWithOpenWindow() {
+        let b = mtg("b", "Beta", at: 0)
+        let p1 = plan([b], -50)
+        #expect(p1.audio == .play(offset: beat - 50, meetingID: "b"))
+        let newcomer = mtg("a", "Alpha", at: -30)
+        #expect(newcomer.start.addingTimeInterval(-beat) <= at(-40))
+        let p2 = plan([newcomer, b], -40, playingTune: AlarmTune(b), state: p1.state)
+        #expect(p2.audio == .keepPlaying(meetingID: "b"))
+        #expect(p2.audioTune == AlarmTune(b))
+        #expect(p2.text == "Beta in 0:40")
+        #expect(p2.state.decision(for: "a") == .silent)
+        let p3 = plan([newcomer, b], -20, playingTune: AlarmTune(b), state: p2.state)
+        #expect(p3.audio == .keepPlaying(meetingID: "b"))
+        #expect(plan([newcomer, b], -40).audio.meetingID == "a")
+    }
+
+    @Test func snoozedActiveOwnerLosesSoundToNewcomer() {
+        let b = mtg("b", at: 0)
+        let p1 = plan([b], -50)
+        let newcomer = mtg("a", at: -30)
+        let p2 = plan([newcomer, b], -40, playingTune: AlarmTune(b),
+                      settings: AlarmSettings(snoozedMeetingIDs: ["b"]), state: p1.state)
+        #expect(p2.audio == .play(offset: beat - 10, meetingID: "a"))
+    }
+
+    @Test func silentDecisionOutlivesStartWhileItsRingOutCouldAffectAnotherAlarm() {
+        let first = mtg("first", at: 0, minutes: 1)
+        let second = mtg("second", at: 60 + beat - 10, minutes: 1.0 / 60)
+        let thirdMoved = Meeting(id: "third", title: "Third", start: second.start.addingTimeInterval(2 + beat),
+                                 end: second.start.addingTimeInterval(3600), conferenceURL: link)
+        #expect(second.end < thirdMoved.start.addingTimeInterval(-beat))
+        let secondStart = second.start.timeIntervalSince(base)
+        let p1 = plan([first, second, thirdMoved], 55)
+        #expect(p1.state.decision(for: "second") == .silent)
+        let refreshedAfterFirstEnded = [second, thirdMoved]
+        let p2 = plan(refreshedAfterFirstEnded, secondStart + 1, state: p1.state)
+        #expect(p2.audio == .none)
+        #expect(p2.state.decision(for: "second") == .silent)
+        let p3 = plan(refreshedAfterFirstEnded, secondStart + 3, state: p2.state)
+        #expect(p3.audio == .play(offset: 1, meetingID: "third"))
+        #expect(plan(refreshedAfterFirstEnded, secondStart + 3).audio == .keepPlaying(meetingID: "second"))
+    }
+
+    @Test func movedStartRealignsPlayingTune() {
+        let original = mtg("a", at: 0)
+        let p1 = plan([original], -50)
+        let moved = mtg("a", at: 10)
+        let p2 = plan([moved], -40, playingTune: AlarmTune(original), state: p1.state)
+        #expect(p2.audio == .play(offset: beat - 50, meetingID: "a"))
+        #expect(p2.audioTune == AlarmTune(moved))
+        let p3 = plan([moved], -39, playingTune: AlarmTune(moved), state: p2.state)
+        #expect(p3.audio == .keepPlaying(meetingID: "a"))
+        #expect(plan([moved], -40, playing: "a").audio == .keepPlaying(meetingID: "a"))
+    }
+
+    @Test func ringOutOfMovedMeetingIsNotKeptForOldTune() {
+        let original = mtg("a", at: 0)
+        let p1 = plan([original], -50)
+        let moved = mtg("a", at: -45)
+        let p2 = plan([moved], -44, playingTune: AlarmTune(original), state: p1.state)
+        #expect(p2.audio == .none)
+        #expect(plan([moved], -44, playingTune: AlarmTune(moved), state: p1.state).audio == .keepPlaying(meetingID: "a"))
+        #expect(plan([moved], -44, state: p1.state).audio == .keepPlaying(meetingID: "a"))
+    }
+
+    @Test func muteEndingExactlyAtStartKeepsThatTuneFromCounting() {
+        let a = mtg("a", at: 0)
+        let b = mtg("b", "Beta", at: 20)
+        let muted = AlarmSettings(mutedThrough: at(0))
+        let p1 = plan([a, b], -100, settings: muted)
+        #expect(p1.nextWakeDate == at(0))
+        let p2 = plan([a, b], 0, settings: muted, state: p1.state)
+        #expect(p2.audio == .play(offset: beat - 20, meetingID: "b"))
+        #expect(p2.text == "Beta in 0:20")
+        let p3 = plan([a, b], 0.01, settings: muted, state: p1.state)
+        #expect(p3.audio.meetingID == "b")
+    }
+
+    @Test func tuneMutedThroughItsStartDoesNotSilenceNextAlarmAfterMuteEnds() {
+        let a = mtg("a", at: 0)
+        let b = mtg("b", "Beta", at: 20)
+        let p1 = plan([a, b], -100, settings: AlarmSettings(mutedThrough: at(10)))
+        #expect(p1.audio == .none)
+        let p2 = plan([a, b], 10, state: p1.state)
+        #expect(p2.audio == .play(offset: beat - 10, meetingID: "b"))
+        #expect(p2.text == "Beta in 0:10")
+        let withoutMemory = plan([a, b], 10)
+        #expect(withoutMemory.audio == .none)
+        #expect(withoutMemory.text == "Beta in 10 seconds...")
+    }
+
+    @Test func tuneDisabledThroughItsStartDoesNotCountAfterReenabling() {
+        let a = mtg("a", at: 0)
+        let b = mtg("b", at: 20)
+        let p1 = plan([a, b], -100, settings: AlarmSettings(alarmsEnabled: false))
+        let p2 = plan([a, b], 2, state: p1.state)
+        #expect(p2.audio == .play(offset: beat - 18, meetingID: "b"))
+        let reenabledBeforeStart = plan([a, b], -40, state: p1.state)
+        #expect(reenabledBeforeStart.audio == .play(offset: beat - 40, meetingID: "a"))
+    }
+
+    @Test func tuneStoppedByMuteBeforeStartDoesNotOwnRingOutAfterUnmute() {
+        let a = mtg("a", at: 0)
+        let p1 = plan([a], -50)
+        let p2 = plan([a], -5, playingTune: AlarmTune(a), settings: AlarmSettings(mutedThrough: at(60)),
+                      state: p1.state)
+        #expect(p2.audio == .none)
+        let p3 = plan([a], 1, state: p2.state)
+        #expect(p3.audio == .none)
+        #expect(p3.text == "a is live!")
+        #expect(plan([a], 1, state: p1.state).audio == .keepPlaying(meetingID: "a"))
+    }
+
+    @Test func tuneSnoozedThroughItsStartDoesNotCountAfterUnsnooze() {
+        let a = mtg("a", at: 0)
+        let b = mtg("b", at: 20)
+        let p1 = plan([a, b], -100, settings: AlarmSettings(snoozedMeetingIDs: ["a"]))
+        let p2 = plan([a, b], 2, state: p1.state)
+        #expect(p2.audio == .play(offset: beat - 18, meetingID: "b"))
+        let unsnoozedBeforeStart = plan([a, b], -40, state: p1.state)
+        #expect(unsnoozedBeforeStart.audio == .play(offset: beat - 40, meetingID: "a"))
+        #expect(plan([a, b], 2, state: unsnoozedBeforeStart.state).audio == .keepPlaying(meetingID: "a"))
+    }
+
+    @Test func stateDecodesWithoutBlockedPeriods() throws {
+        let legacy = Data(#"{"entries":{}}"#.utf8)
+        #expect(try JSONDecoder().decode(AlarmPlannerState.self, from: legacy) == AlarmPlannerState())
+    }
+
     @Test func stateIsCodable() throws {
         let first = mtg("first", at: 0, minutes: 1)
         let second = mtg("second", at: 60 + beat - 10)
-        let s = plan([first, second], 55).state
+        let s = plan([first, second], 55, settings: AlarmSettings(snoozedMeetingIDs: ["x"])).state
         let decoded = try JSONDecoder().decode(AlarmPlannerState.self, from: JSONEncoder().encode(s))
         #expect(decoded == s)
     }
@@ -482,6 +612,33 @@ private func userVisibleFields(_ p: AlarmPresentation) -> [String] {
         var t = AlarmSettings(mutedThrough: at(10))
         t.prune(meetings: [], now: at(0))
         #expect(t.mutedThrough == at(10))
+    }
+
+    @Test func pruneKeepsSnoozeThroughLivePeriodOfShortMeeting() {
+        let short = mtg("short", at: -10, minutes: 5.0 / 60)
+        let instant = mtg("instant", at: -10, minutes: 0)
+        var s = AlarmSettings(snoozedMeetingIDs: ["short", "instant"])
+        s.prune(meetings: [short, instant], now: at(0))
+        #expect(s.snoozedMeetingIDs == ["short", "instant"])
+        #expect(plan([short], 0, settings: s).text == nil)
+        s.prune(meetings: [short, instant], now: at(-10 + AlarmPlanner.liveDuration))
+        #expect(s.snoozedMeetingIDs.isEmpty)
+    }
+
+    @Test func endOfDayOnDayWhoseMidnightWasSkipped() throws {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = try #require(TimeZone(identifier: "America/Sao_Paulo"))
+        let dstDay = try #require(cal.date(from: DateComponents(year: 2018, month: 11, day: 4, hour: 10)))
+        let dayStart = cal.startOfDay(for: dstDay)
+        #expect(cal.component(.hour, from: dayStart) == 1)
+        let nextMidnight = try #require(cal.date(from: DateComponents(year: 2018, month: 11, day: 5)))
+        #expect(AlarmSettings.endOfDay(containing: dstDay, calendar: cal) == nextMidnight)
+        var s = AlarmSettings()
+        s.muteRestOfDay(now: dstDay, calendar: cal)
+        #expect(s.mutedThrough == nextMidnight)
+        let early = Meeting(id: "early", title: "early", start: nextMidnight.addingTimeInterval(1800),
+                            end: nextMidnight.addingTimeInterval(3600), conferenceURL: link)
+        #expect(AlarmPlanner.todayMeetings(meetings: [early], now: dstDay, calendar: cal).isEmpty)
     }
 
     @Test func settingsAreCodable() throws {

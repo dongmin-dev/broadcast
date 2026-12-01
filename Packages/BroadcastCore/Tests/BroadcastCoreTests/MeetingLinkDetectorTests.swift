@@ -32,6 +32,13 @@ private func meeting(
         "https://us02web.zoom.us/j/123456789?pwd=abc",
         "https://zoom.us/my/someone",
         "https://meet.google.com/abc-defg-hij",
+        "https://meet.google.com/abc-defg-hij?authuser=1",
+        "https://meet.google.com/ABC-DEFG-HIJ",
+        "https://meet.google.com/abcdefghij",
+        "https://meet.google.com/lookup/team-standup",
+        "https://meet.google.com/u/0/abc-defg-hij",
+        "https://meet.google.com/u/1/abcdefghij?authuser=1",
+        "https://meet.google.com/u/2/lookup/team-standup",
         "https://teams.microsoft.com/l/meetup-join/19%3ameeting_abc%40thread.v2/0?context=x",
         "https://teams.live.com/meet/9123456789",
         "https://acme.webex.com/acme/j.php?MTID=m123",
@@ -81,6 +88,17 @@ private func meeting(
         "https://zoom.us/pricing",
         "https://zoom.us",
         "https://meet.google.com/",
+        "https://meet.google.com/new",
+        "https://meet.google.com/landing",
+        "https://meet.google.com/landing?authuser=0",
+        "https://meet.google.com/about",
+        "https://meet.google.com/a-b-c",
+        "https://meet.google.com/abc-defg-hi1",
+        "https://meet.google.com/lookup/",
+        "https://meet.google.com/u/0/landing",
+        "https://meet.google.com/u/0/new",
+        "https://meet.google.com/u/0/",
+        "https://meet.google.com/u/x/abc-defg-hij",
         "https://teams.microsoft.com/",
         "https://slack.com/intl/en-gb/",
         "https://notzoom.us/j/123",
@@ -135,13 +153,22 @@ private func meeting(
         #expect(!p.matches(URL(string: "https://example.com/0")!))
     }
 
+    @Test func letterGroupSegments() {
+        let p = MeetingProvider(name: "X", hosts: ["example.com"], pathPrefixes: ["/{2-3}"])
+        #expect(p.pathPrefixes == ["/{2-3}"])
+        #expect(p.matches(URL(string: "https://example.com/ab-cde")!))
+        #expect(!p.matches(URL(string: "https://example.com/ab-cd")!))
+        #expect(!p.matches(URL(string: "https://example.com/abcde")!))
+        #expect(!p.matches(URL(string: "https://example.com/a1-cde")!))
+    }
+
     @Test func providerListIsSingleSourceAndNamed() {
         let names = MeetingLinkDetector.providers.map(\.name)
         for expected in ["Zoom", "Google Meet", "Microsoft Teams", "Webex", "Whereby", "Around",
                          "Jitsi", "GoTo Meeting", "BlueJeans", "Slack Huddle"] {
             #expect(names.contains(expected))
         }
-        #expect(MeetingLinkDetector.provider(for: URL(string: "https://meet.google.com/a-b-c")!)?.name == "Google Meet")
+        #expect(MeetingLinkDetector.provider(for: URL(string: "https://meet.google.com/abc-defg-hij")!)?.name == "Google Meet")
     }
 }
 
