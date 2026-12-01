@@ -86,6 +86,7 @@ final class StubTokens: AccessTokenProvider {
     var forcedRefreshes: Int { state.withLock { $0.forced } }
 
     func switchSession() { state.withLock { $0.session += 1 } }
+    func refreshElsewhere() { state.withLock { $0.token += 1 } }
 
     func accessToken(forceRefresh: Bool, session: String?) async throws -> AccessToken {
         try state.withLock { state in
@@ -106,4 +107,13 @@ final class Recorder<Value: Sendable>: Sendable {
     func append(_ value: Value) { storage.withLock { $0.append(value) } }
     var values: [Value] { storage.withLock { $0 } }
     func record(_ value: Value) -> Int { storage.withLock { $0.append(value); return $0.count } }
+}
+
+func idToken(sub: String, audience: String = testConfiguration.clientID, issuer: String = "https://accounts.google.com") -> String {
+    func segment(_ object: String) -> String {
+        Data(object.utf8).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+    return segment(#"{"alg":"RS256","kid":"k"}"#) + "." + segment(#"{"iss":"\#(issuer)","aud":"\#(audience)","sub":"\#(sub)"}"#) + ".c2ln"
 }

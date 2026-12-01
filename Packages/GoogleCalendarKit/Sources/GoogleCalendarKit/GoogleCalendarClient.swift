@@ -26,6 +26,7 @@ public struct GoogleCalendarClient: Sendable {
     private let pageSize: Int
     private static let logger = Logger(subsystem: "GoogleCalendarKit", category: "GoogleCalendarClient")
     static let maxPages = 100
+    static let maxNewerTokenRetries = 2
 
     public init(
         auth: any AccessTokenProvider,
@@ -117,8 +118,9 @@ public struct GoogleCalendarClient: Sendable {
             if includeCancelled { query.append(("showDeleted", "true")) }
             if let pageToken { query.append(("pageToken", pageToken)) }
             let page: EventsPage = try await get(session: session, path: ["calendars", calendarID, "events"], query: query)
+            let calendarTimeZone = page.timeZone.flatMap(TimeZone.init(identifier:))
             result += (page.items ?? []).compactMap {
-                EventMapping.event(from: $0, calendarID: calendarID, allDayTimeZone: allDayTimeZone)
+                EventMapping.event(from: $0, calendarID: calendarID, allDayTimeZone: allDayTimeZone, calendarTimeZone: calendarTimeZone)
             }
             pageToken = page.nextPageToken
             if pageToken == nil { complete = true; break }
@@ -160,6 +162,7 @@ public struct GoogleCalendarClient: Sendable {
 
     private func authorizedData(for url: URL, session: String) async throws -> Data {
         var refreshedAfter401 = false
+        var newerTokenRetries = 0
         var retries = 0
         var token = try await tokens.accessToken(forceRefresh: false, session: session).value
         while true {
@@ -187,6 +190,12 @@ public struct GoogleCalendarClient: Sendable {
             }
             switch status {
             case 401:
+                let current = try await tokens.accessToken(forceRefresh: false, session: session).value
+                if current != token, newerTokenRetries < Self.maxNewerTokenRetries {
+                    newerTokenRetries += 1
+                    token = current
+                    continue
+                }
                 if refreshedAfter401 { throw GoogleCalendarError.unauthorized }
                 refreshedAfter401 = true
                 token = try await tokens.accessToken(forceRefresh: true, session: session).value

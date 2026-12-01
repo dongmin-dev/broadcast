@@ -35,7 +35,7 @@ public struct LoopbackAuthorizationUserAgent: AuthorizationUserAgent {
     ) async throws -> URL {
         let server = try LoopbackRedirectServer(
             host: configuration.redirectHost, port: configuration.redirectPort,
-            path: configuration.redirectPath, expectedState: expectedState
+            path: try configuration.encodedRedirectPath(), expectedState: expectedState
         )
         defer { server.stop() }
         let port = try await server.start()
@@ -192,7 +192,7 @@ final class LoopbackRedirectServer: Sendable {
         let port = state.withLock { $0.port } ?? 0
         guard parts.count >= 2, parts[0] == "GET",
               let url = URL(string: "http://\(host.contains(":") ? "[\(host)]" : host):\(port)\(parts[1])"),
-              url.path == path
+              Self.path(of: url) == path
         else {
             send(status: "404 Not Found", body: "Not found", on: connection)
             return
@@ -211,6 +211,10 @@ final class LoopbackRedirectServer: Sendable {
             return state.redirectContinuation
         }
         continuation?.resume(returning: url)
+    }
+
+    static func path(of url: URL) -> String? {
+        URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath
     }
 
     private func send(status: String, body: String, on connection: NWConnection) {

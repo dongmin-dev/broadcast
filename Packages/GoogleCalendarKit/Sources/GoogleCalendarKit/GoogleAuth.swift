@@ -112,27 +112,54 @@ public final class GoogleAuth: AccessTokenProvider {
         guard let refreshToken = tokens.refreshToken else {
             throw GoogleCalendarError.invalidResponse("Google did not return a refresh token")
         }
+        var grant = IssuedGrant(accessToken: tokens.accessToken, refreshToken: refreshToken)
+        let newCredential: StoredCredential
+        let replaced: StoredCredential?
+        do {
+            grant.accountID = await accountID(for: tokens)
+            newCredential = try await credential(from: tokens, grant: grant, issuedAt: issuedAt)
+            try Task.checkCancellation()
+            replaced = credential
+            try install(newCredential)
+        } catch {
+            await abandon(grant)
+            throw error
+        }
+        await revokeGrant(of: replaced, ifOtherAccountThan: newCredential)
+    }
+
+    private struct IssuedGrant: Sendable {
+        let accessToken: String
+        let refreshToken: String
+        var accountID: String?
+    }
+
+    private func accountID(for tokens: TokenResponse) async -> String? {
+        if let subject = tokens.subject(audience: configuration.clientID) { return subject }
+        return try? await endpoint.accountID(accessToken: tokens.accessToken)
+    }
+
+    private func upgradedAccountID(of legacy: StoredCredential) async -> String? {
+        if let id = legacy.accountID { return id }
+        if let id = try? await endpoint.accountID(accessToken: legacy.accessToken) { return id }
+        guard let tokens = try? await endpoint.refresh(refreshToken: legacy.refreshToken) else { return nil }
+        return await accountID(for: tokens)
+    }
+
+    private func credential(from tokens: TokenResponse, grant: IssuedGrant, issuedAt: Date) async throws -> StoredCredential {
         let granted = tokens.scopes ?? configuration.scopes
         let missing = configuration.scopes.filter { !granted.contains($0) }
-        guard missing.isEmpty else {
-            await discardIncompleteGrant(tokens, refreshToken: refreshToken)
-            throw GoogleCalendarError.missingScopes(missing)
-        }
-
-        var newCredential = StoredCredential(
-            accessToken: tokens.accessToken,
+        guard missing.isEmpty else { throw GoogleCalendarError.missingScopes(missing) }
+        let email = try? await fetchAccountEmail(accessToken: grant.accessToken)
+        return StoredCredential(
+            accessToken: grant.accessToken,
             accessTokenExpiry: issuedAt.addingTimeInterval(tokens.expiresIn),
-            refreshToken: refreshToken,
+            refreshToken: grant.refreshToken,
             grantedScopes: granted,
-            email: nil,
+            email: email,
+            accountID: grant.accountID,
             clientID: configuration.clientID
         )
-        newCredential.email = try? await fetchAccountEmail(accessToken: tokens.accessToken)
-        try Task.checkCancellation()
-
-        let replaced = credential
-        try install(newCredential)
-        await revokeGrant(of: replaced, ifOtherAccountThan: newCredential)
     }
 
     private func install(_ newCredential: StoredCredential) throws {
@@ -144,28 +171,35 @@ public final class GoogleAuth: AccessTokenProvider {
     }
 
     private func revokeGrant(of replaced: StoredCredential?, ifOtherAccountThan current: StoredCredential) async {
-        guard let replaced, replaced.refreshToken != current.refreshToken,
-              Self.differentAccounts(replaced.email, current.email) else { return }
+        guard let replaced, replaced.refreshToken != current.refreshToken, current.accountID != nil else { return }
+        let replacedAccountID = await upgradedAccountID(of: replaced)
+        guard Self.differentAccounts(replacedAccountID, current.accountID) else { return }
         // Google's revoke endpoint revokes the account's whole grant for this client, not just this token.
         await revoke(replaced.refreshToken)
     }
 
-    private func discardIncompleteGrant(_ tokens: TokenResponse, refreshToken: String) async {
+    private func abandon(_ grant: IssuedGrant) async {
         guard let active = credential else {
-            await revoke(refreshToken)
+            await revoke(grant.refreshToken)
             return
         }
-        let newEmail = try? await fetchAccountEmail(accessToken: tokens.accessToken)
-        if Self.differentAccounts(active.email, newEmail) {
-            await revoke(refreshToken)
+        guard active.refreshToken != grant.refreshToken else { return }
+        let endpoint = self.endpoint
+        let newAccountID = await Task { () -> String? in
+            if let known = grant.accountID { return known }
+            return try? await endpoint.accountID(accessToken: grant.accessToken)
+        }.value
+        let activeAccountID = await Task { await upgradedAccountID(of: active) }.value
+        if Self.differentAccounts(activeAccountID, newAccountID) {
+            await revoke(grant.refreshToken)
         } else {
-            Self.logger.notice("Incomplete consent for the signed-in account (or unknown account); keeping its grant")
+            Self.logger.notice("Abandoned grant may belong to the signed-in account; keeping it")
         }
     }
 
     private static func differentAccounts(_ a: String?, _ b: String?) -> Bool {
         guard let a, let b else { return false }
-        return a.caseInsensitiveCompare(b) != .orderedSame
+        return a != b
     }
 
     public func signOut() async throws {
@@ -246,6 +280,9 @@ public final class GoogleAuth: AccessTokenProvider {
             if let scopes = tokens.scopes { updated.grantedScopes = scopes }
             if updated.email == nil {
                 updated.email = try? await fetchAccountEmail(accessToken: updated.accessToken)
+            }
+            if updated.accountID == nil {
+                updated.accountID = await accountID(for: tokens)
             }
             guard let active = credential else { throw GoogleCalendarError.notSignedIn }
             guard active.sessionID == current.sessionID else { throw GoogleCalendarError.sessionChanged }

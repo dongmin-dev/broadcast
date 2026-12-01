@@ -4,6 +4,7 @@ public struct GoogleAuthConfiguration: Sendable, Hashable {
     public static let eventsReadOnlyScope = "https://www.googleapis.com/auth/calendar.events.readonly"
     public static let calendarListReadOnlyScope = "https://www.googleapis.com/auth/calendar.calendarlist.readonly"
     public static let defaultScopes = [eventsReadOnlyScope, calendarListReadOnlyScope]
+    public static let identityScope = "openid"
 
     public static let clientIDInfoPlistKey = "GoogleClientID"
     public static let clientSecretInfoPlistKey = "GoogleClientSecret"
@@ -55,6 +56,18 @@ public struct GoogleAuthConfiguration: Sendable, Hashable {
         return string
     }
 
+    var requestedScopes: [String] {
+        [Self.identityScope] + scopes.filter { $0 != Self.identityScope }
+    }
+
+    func encodedRedirectPath() throws -> String {
+        let uri = try redirectURI(port: 1)
+        guard let path = URLComponents(url: uri, resolvingAgainstBaseURL: false)?.percentEncodedPath else {
+            throw GoogleCalendarError.invalidConfiguration("Cannot encode redirect path \(redirectPath)")
+        }
+        return path
+    }
+
     func redirectURI(port: UInt16) throws -> URL {
         let host = redirectHost.contains(":") && !redirectHost.hasPrefix("[") ? "[\(redirectHost)]" : redirectHost
         guard let url = URL(string: "http://\(host):\(port)\(redirectPath)"), url.host() != nil, url.port == Int(port) else {
@@ -68,5 +81,6 @@ enum GoogleEndpoints {
     static let authorization = URL(string: "https://accounts.google.com/o/oauth2/v2/auth")!
     static let token = URL(string: "https://oauth2.googleapis.com/token")!
     static let revocation = URL(string: "https://oauth2.googleapis.com/revoke")!
+    static let tokenInfo = URL(string: "https://oauth2.googleapis.com/tokeninfo")!
     static let calendarAPI = URL(string: "https://www.googleapis.com/calendar/v3")!
 }
