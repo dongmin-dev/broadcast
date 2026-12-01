@@ -85,6 +85,7 @@ final class AlarmEngine {
         self.timer = timer
         self.now = now
         self.calendar = calendar
+        audio?.resumeAfterOutputChange = { [weak self] heard in self?.resumeAfterOutputChange(heardPosition: heard) }
     }
 
     var isPlaying: Bool { audio?.isPlaying ?? false }
@@ -210,8 +211,7 @@ final class AlarmEngine {
     private func apply(_ command: AudioCommand, wallNow: Date, clockNow: Date) {
         switch command {
         case .none:
-            if let playback, let audio, audio.isPlaying, !mayRingOut(playback, wallNow: wallNow) { audio.stop() }
-            playback = nil
+            dropPlaybackUnlessRingingOut(wallNow: wallNow)
             userStoppedMeetingID = nil
         case .play(let offset, let id):
             userStoppedMeetingID = nil
@@ -222,6 +222,32 @@ final class AlarmEngine {
             if stopCountdownThatMissedItsBeat(meetingID: id, clockNow: clockNow) { return }
             resyncIfDrifted(meetingID: id, wallNow: wallNow)
         }
+    }
+
+    private func dropPlaybackUnlessRingingOut(wallNow: Date) {
+        guard let current = playback, let audio, audio.isPlaying else {
+            playback = nil
+            return
+        }
+        guard !mayRingOut(current, wallNow: wallNow) else { return }
+        audio.stop()
+        playback = nil
+    }
+
+    private func resumeAfterOutputChange(heardPosition: TimeInterval) {
+        guard let audio else { return }
+        let wallNow = now()
+        let finalBeatHeard = heardPosition + Self.finalBeatTolerance >= audio.finalBeatOffset
+        if !finalBeatHeard, let current = playback, let meeting = currentMeeting(of: current), wallNow < meeting.start {
+            let expected = audio.finalBeatOffset - meeting.start.timeIntervalSince(wallNow)
+            let offset = min(expected + audio.outputLatency, audio.finalBeatOffset - Self.finalBeatTolerance)
+            playback = audio.play(fromOffset: offset)
+                ? Playback(meeting: meeting, isTest: current.isTest, audibleStartOffset: offset - audio.outputLatency)
+                : nil
+        } else if !audio.play(fromOffset: heardPosition) {
+            playback = nil
+        }
+        evaluateAndPublish()
     }
 
     private func stopPlaybackOwned(byAnotherMeetingThan meetingID: Meeting.ID) -> Bool {

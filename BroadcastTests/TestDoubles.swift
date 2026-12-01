@@ -139,19 +139,26 @@ final class FakeCalendarSource: CalendarSource {
 @MainActor
 final class FakeAccountSession: GoogleAccountSession {
     var isSignedIn = false
-    var accountEmail: String?
+    var accountEmail: String? {
+        didSet { accountID = accountEmail.map { "sub:" + $0 } }
+    }
+    var accountID: String?
     var isSigningIn = false
     var signInResult: Result<String?, GoogleCalendarError> = .success("me@example.com")
     var signOutError: GoogleCalendarError?
     var whileRevokingAtGoogle: (@MainActor () async -> Void)?
     var afterInstallingNewAccount: (@MainActor () async -> Void)?
     var signInCalls = 0
+    var sessionID = "stored-session"
+    var signInAccountID: String?
 
     func signIn() async throws {
         signInCalls += 1
         let email = try signInResult.get()
         isSignedIn = true
         accountEmail = email
+        if let signInAccountID { accountID = signInAccountID }
+        sessionID = UUID().uuidString
         await afterInstallingNewAccount?()
     }
 
@@ -165,6 +172,28 @@ final class FakeAccountSession: GoogleAccountSession {
     func expireSession() {
         isSignedIn = false
         accountEmail = nil
+    }
+
+    var credentialIdentity: CredentialIdentity? {
+        isSignedIn ? CredentialIdentity(sessionID: sessionID, accountID: accountID, email: accountEmail) : nil
+    }
+}
+
+final class Gate: Sendable {
+    private let stream: AsyncStream<Void>
+    private let continuation: AsyncStream<Void>.Continuation
+
+    init() {
+        (stream, continuation) = AsyncStream.makeStream()
+    }
+
+    func open() {
+        continuation.yield()
+        continuation.finish()
+    }
+
+    func wait() async {
+        for await _ in stream { return }
     }
 }
 

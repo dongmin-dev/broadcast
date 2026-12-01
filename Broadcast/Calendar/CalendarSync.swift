@@ -65,6 +65,7 @@ final class CalendarSync {
     }
     @ObservationIgnored var onMeetingsChange: (@MainActor ([Meeting]) -> Void)?
     @ObservationIgnored var onProblemChange: (@MainActor (SyncProblem?) -> Void)?
+    @ObservationIgnored var onSessionOutcome: (@MainActor (SyncProblem?) -> Void)?
     @ObservationIgnored var primaryCalendarID: @MainActor () -> String? = { nil }
 
     init(
@@ -98,7 +99,7 @@ final class CalendarSync {
 
     @discardableResult
     func requestRefresh(_ reason: Reason) -> Task<Void, Never>? {
-        guard isActive, !isSuspended, let source else { return nil }
+        guard canSync, let source else { return nil }
         guard Self.shouldRefresh(for: reason, lastAttempt: lastAttempt, now: monotonicNow()) else { return running }
         if let running {
             rerunRequested = true
@@ -108,6 +109,7 @@ final class CalendarSync {
             guard let self else { return }
             repeat {
                 self.rerunRequested = false
+                guard self.canSync else { break }
                 await self.sync(from: source)
             } while self.rerunRequested && !Task.isCancelled
             self.running = nil
@@ -115,6 +117,8 @@ final class CalendarSync {
         running = task
         return task
     }
+
+    private var canSync: Bool { isActive && !isSuspended }
 
     func finishPendingRefresh() async {
         await running?.value
@@ -172,40 +176,76 @@ final class CalendarSync {
         isSyncing = true
         defer { isSyncing = false }
         let window = SyncWindow(now: startedAt, calendar: calendar())
+        var fetch = Fetch(source: source)
         do {
-            let events = try await fetchEvents(from: source, in: window, generation: generation, retriesLeft: 1)
-            let primary = await primaryCalendarID(from: source, for: events)
-            guard generation == self.generation, isActive else { return }
+            let events = try await fetchEvents(&fetch, in: window, generation: generation, retriesLeft: 1)
+            let primary = await primaryCalendarID(&fetch, for: events)
+            guard isCurrent(generation) else { return }
             lastSynced = startedAt
             setProblem(nil)
             replaceMeetings(MeetingMapping.attributed(from: events, primaryCalendarID: primary))
+            if fetch.reachedGoogle { onSessionOutcome?(nil) }
         } catch {
-            guard generation == self.generation, isActive, GoogleErrorText.shouldShow(error) else { return }
-            setProblem(SyncProblem(error))
+            guard isCurrent(generation), GoogleErrorText.shouldShow(error) else { return }
+            let problem = SyncProblem(error)
+            setProblem(problem)
+            onSessionOutcome?(problem)
         }
     }
 
-    private func primaryCalendarID(from source: any CalendarSource, for events: [GoogleCalendarEvent]) async -> String? {
-        if let known = primaryCalendarID() { return known }
-        guard Set(events.map(\.calendarID)).count > 1 else { return nil }
-        return try? await source.calendars().first(where: \.isPrimary)?.id
+    private func isCurrent(_ generation: Int) -> Bool {
+        generation == self.generation && canSync
     }
 
-    private func fetchEvents(from source: any CalendarSource, in window: SyncWindow, generation: Int,
+    private struct Fetch {
+        private let source: any CalendarSource
+        private(set) var listed: [GoogleCalendar]?
+        private(set) var reachedGoogle = false
+
+        init(source: any CalendarSource) { self.source = source }
+
+        mutating func calendars() async throws -> [GoogleCalendar] {
+            let calendars = try await source.calendars()
+            listed = calendars
+            reachedGoogle = true
+            return calendars
+        }
+
+        mutating func events(in ids: Set<String>, window: SyncWindow) async throws -> [GoogleCalendarEvent] {
+            let events = try await source.events(in: ids, from: window.start, to: window.end)
+            if !ids.isEmpty { reachedGoogle = true }
+            return events
+        }
+    }
+
+    private func primaryCalendarID(_ fetch: inout Fetch, for events: [GoogleCalendarEvent]) async -> String? {
+        if let known = primaryCalendarID() { return known }
+        guard Set(events.map(\.calendarID)).count > 1 else { return nil }
+        let calendars: [GoogleCalendar]?
+        if let listed = fetch.listed {
+            calendars = listed
+        } else {
+            calendars = try? await fetch.calendars()
+        }
+        return calendars?.first(where: \.isPrimary)?.id
+    }
+
+    private func fetchEvents(_ fetch: inout Fetch, in window: SyncWindow, generation: Int,
                              retriesLeft: Int) async throws -> [GoogleCalendarEvent] {
         let chosen = settings.watchedCalendarIDs
         var ids = chosen ?? []
-        if chosen == nil { ids = CalendarSelection.defaultIDs(in: try await source.calendars()) }
+        if chosen == nil { ids = CalendarSelection.defaultIDs(in: try await fetch.calendars()) }
         do {
-            return try await source.events(in: ids, from: window.start, to: window.end)
+            return try await fetch.events(in: ids, window: window)
         } catch GoogleCalendarError.sessionChanged where retriesLeft > 0 {
-            return try await fetchEvents(from: source, in: window, generation: generation, retriesLeft: retriesLeft - 1)
+            return try await fetchEvents(&fetch, in: window, generation: generation, retriesLeft: retriesLeft - 1)
         } catch GoogleCalendarError.notFound where retriesLeft > 0 && chosen != nil {
-            let existing = Set(try await source.calendars().map(\.id))
-            guard generation == self.generation, settings.watchedCalendarIDs == chosen else { throw Superseded() }
+            let existing = Set(try await fetch.calendars().map(\.id))
+            guard isCurrent(generation), settings.watchedCalendarIDs == chosen else { throw Superseded() }
             let stillExisting = ids.intersection(existing)
             settings.watchedCalendarIDs = stillExisting.isEmpty ? nil : stillExisting
-            return try await fetchEvents(from: source, in: window, generation: generation, retriesLeft: retriesLeft - 1)
+            replaceMeetings(currentAttributed.removing(calendars: ids.subtracting(existing)))
+            return try await fetchEvents(&fetch, in: window, generation: generation, retriesLeft: retriesLeft - 1)
         }
     }
 

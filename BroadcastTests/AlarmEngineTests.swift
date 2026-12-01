@@ -514,4 +514,113 @@ struct AlarmEngineTests {
         advance(1)
         #expect(audio.plays.count == 1)
     }
+
+    @Test func anOutputChangeMidCountdownResumesFromTheDeadlineWithTheNewLatency() throws {
+        at(50)
+        engine.setMeetings([standup])
+        advance(10)
+        audio.audiblePosition -= 0.2
+        audio.changeOutput(latency: 0.3)
+        let resumed = try #require(audio.plays.last)
+        #expect(audio.plays.count == 2)
+        #expect(abs(resumed - (audio.finalBeatOffset - 40 + 0.3)) < 0.001)
+        #expect(abs(audio.audiblePosition - (audio.finalBeatOffset - 40)) < 0.001)
+        advance(40)
+        #expect(abs(audio.audiblePosition - audio.finalBeatOffset) < 0.001)
+        #expect(text == "Standup is live!")
+        #expect(audio.stops == 0)
+    }
+
+    @Test func anOutputChangeDuringTheRingOutCarriesOnFromWhatWasHeard() throws {
+        at(1)
+        engine.setMeetings([standup])
+        advance(2)
+        let heard = audio.audiblePosition
+        audio.changeOutput(latency: 0.3)
+        let resumed = try #require(audio.plays.last)
+        #expect(abs(resumed - heard) < 0.001)
+        #expect(engine.isPlaying)
+        #expect(text == "Standup is live!")
+    }
+
+    @Test func alarmsOffStopsARingOutAfterTheClockJumpsAhead() {
+        at(1)
+        engine.setMeetings([standup])
+        advance(2)
+        clock.setWallClock(clock.now.addingTimeInterval(600))
+        engine.evaluate()
+        #expect(engine.isPlaying)
+        #expect(audio.stops == 0)
+        engine.setAlarmsEnabled(false)
+        #expect(audio.stops == 1)
+        #expect(!engine.isPlaying)
+    }
+
+    @Test func snoozingStopsARingOutAfterTheClockJumpsAhead() {
+        at(1)
+        engine.setMeetings([standup])
+        advance(2)
+        clock.setWallClock(clock.now.addingTimeInterval(600))
+        engine.evaluate()
+        #expect(engine.isPlaying)
+        engine.toggleSnooze(meetingID: standup.id)
+        #expect(audio.stops == 1)
+        #expect(!engine.isPlaying)
+    }
+
+    @Test func theRingOutRecordIsDroppedOnceTheTuneEnds() {
+        at(1)
+        engine.setMeetings([standup])
+        advance(2)
+        clock.setWallClock(clock.now.addingTimeInterval(600))
+        engine.evaluate()
+        audio.isPlaying = false
+        engine.evaluate()
+        engine.setAlarmsEnabled(false)
+        #expect(audio.stops == 0)
+    }
+
+    @Test func anOutputChangeAfterTheFinalBeatWasHeardKeepsTheRingOut() throws {
+        at(1)
+        engine.setMeetings([standup])
+        audio.audiblePosition = audio.finalBeatOffset + 0.5
+        clock.now = start.addingTimeInterval(-0.5)
+        engine.evaluate()
+        #expect(text == "Standup is live!")
+        let heard = audio.audiblePosition
+        audio.changeOutput(latency: 0.3)
+        let resumed = try #require(audio.plays.last)
+        #expect(abs(resumed - heard) < 0.001)
+        #expect(text == "Standup is live!")
+        #expect(engine.isPlaying)
+    }
+
+    @Test func anOutputTooSlowForTheDeadlineStillPlaysTheFinalBeatLate() throws {
+        at(1)
+        engine.setMeetings([standup])
+        advance(0.8)
+        audio.changeOutput(latency: 0.5)
+        let resumed = try #require(audio.plays.last)
+        #expect(resumed < audio.finalBeatOffset)
+        #expect(abs(resumed - (audio.finalBeatOffset - AlarmEngine.finalBeatTolerance)) < 0.001)
+
+        advance(0.2)
+        #expect(audio.stops == 0)
+        #expect(text?.hasSuffix("0:01") == true)
+        advance(0.4)
+        #expect(audio.audiblePosition >= audio.finalBeatOffset)
+        #expect(text == "Standup is live!")
+        #expect(audio.stops == 0)
+        #expect(audio.plays.count == 2)
+    }
+
+    @Test func aRingOutShorterThanTheNewLatencyStillFinishes() throws {
+        at(1)
+        engine.setMeetings([standup])
+        advance(1 + audio.duration - audio.finalBeatOffset - 0.1)
+        let heard = audio.audiblePosition
+        audio.changeOutput(latency: 0.5)
+        #expect(try #require(audio.plays.last) == heard)
+        #expect(engine.isPlaying)
+    }
 }

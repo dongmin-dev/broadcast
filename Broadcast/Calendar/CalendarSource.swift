@@ -59,6 +59,11 @@ enum MeetingMapping {
             }
             return Attributed(meetings: kept, copies: keptCopies)
         }
+
+        func removing(calendars gone: Set<String>) -> Attributed {
+            let remaining = Set(copies.values.joined().map(\.calendarID)).subtracting(gone)
+            return keeping(calendars: remaining)
+        }
     }
 
     static func meetings(from events: [GoogleCalendarEvent], primaryCalendarID: String?) -> [Meeting] {

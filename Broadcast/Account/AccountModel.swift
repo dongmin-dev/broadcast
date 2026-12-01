@@ -7,11 +7,31 @@ protocol GoogleAccountSession: AnyObject {
     var isSignedIn: Bool { get }
     var accountEmail: String? { get }
     var isSigningIn: Bool { get }
+    var credentialIdentity: CredentialIdentity? { get }
     func signIn() async throws
     func signOut() async throws
 }
 
-extension GoogleAuth: GoogleAccountSession {}
+@MainActor
+final class GoogleAccountConnection: GoogleAccountSession {
+    let auth: GoogleAuth
+    private let credentials: IdentityRecordingCredentialStore
+
+    init(configuration: GoogleAuthConfiguration, store: (any CredentialStore)? = nil) {
+        let credentials = IdentityRecordingCredentialStore(
+            base: store ?? KeychainCredentialStore(service: configuration.keychainService))
+        self.credentials = credentials
+        auth = GoogleAuth(configuration: configuration, store: credentials)
+    }
+
+    var isSignedIn: Bool { auth.isSignedIn }
+    var accountEmail: String? { auth.accountEmail }
+    var isSigningIn: Bool { auth.isSigningIn }
+    var credentialIdentity: CredentialIdentity? { auth.isSignedIn ? credentials.identity : nil }
+
+    func signIn() async throws { try await auth.signIn() }
+    func signOut() async throws { try await auth.signOut() }
+}
 
 enum GoogleSetup {
     static let guidePath = "docs/google-oauth-setup.md"
@@ -32,19 +52,24 @@ final class AccountModel {
         case signedIn(email: String?)
     }
 
+    enum SessionCheck: Hashable {
+        case eventSync
+        case calendarList
+    }
+
+    struct SignedInAccount: Equatable {
+        var identity: CredentialIdentity?
+    }
+
     private(set) var status: Status
     private(set) var errorMessage: String?
-    private(set) var needsReauthentication = false
+    private var rejectedBy: Set<SessionCheck> = []
 
     @ObservationIgnored private let session: (any GoogleAccountSession)?
     @ObservationIgnored private var reportedAccount: SignedInAccount?
     @ObservationIgnored var onAccountChange: (@MainActor (_ account: SignedInAccount?) -> Void)?
     @ObservationIgnored var onSignInWillStart: (@MainActor () -> Void)?
     @ObservationIgnored var onSignInDidEnd: (@MainActor (_ succeeded: Bool) -> Void)?
-
-    struct SignedInAccount: Equatable {
-        var email: String?
-    }
 
     init(session: (any GoogleAccountSession)?) {
         self.session = session
@@ -53,6 +78,7 @@ final class AccountModel {
     }
 
     var isConfigured: Bool { session != nil }
+    var needsReauthentication: Bool { !rejectedBy.isEmpty }
     var hasWorkingSession: Bool { isSignedIn && !needsReauthentication }
     var isSignedIn: Bool {
         if case .signedIn = status { return true }
@@ -62,6 +88,7 @@ final class AccountModel {
         if case .signedIn(let email) = status { return email }
         return nil
     }
+    var identity: CredentialIdentity? { reportedAccount?.identity }
 
     func signIn() async {
         guard let session, status != .signingIn else { return }
@@ -75,19 +102,19 @@ final class AccountModel {
         } catch {
             if GoogleErrorText.shouldShow(error) { errorMessage = GoogleErrorText.message(for: error) }
         }
-        let wasRejected = needsReauthentication
-        if succeeded { needsReauthentication = false }
-        reload(reportEvenIfUnchanged: succeeded && wasRejected)
+        if succeeded { rejectedBy = [] }
+        reload()
         onSignInDidEnd?(succeeded)
     }
 
-    func sessionWasRejected() {
+    func sessionWasRejected(by check: SessionCheck) {
         reload()
-        if isSignedIn { needsReauthentication = true }
+        if isSignedIn { rejectedBy.insert(check) }
     }
 
-    func sessionWasAccepted() {
-        needsReauthentication = false
+    func sessionWasAccepted(by check: SessionCheck) {
+        rejectedBy.remove(check)
+        reload()
     }
 
     func signOut() async {
@@ -101,18 +128,18 @@ final class AccountModel {
         reload()
     }
 
-    func reload(reportEvenIfUnchanged: Bool = false) {
+    func reload() {
         status = Self.status(of: session)
-        if !isSignedIn { needsReauthentication = false }
+        if !isSignedIn { rejectedBy = [] }
         let account = Self.account(of: session)
-        guard account != reportedAccount || reportEvenIfUnchanged else { return }
+        guard account != reportedAccount else { return }
         reportedAccount = account
         onAccountChange?(account)
     }
 
     private static func account(of session: (any GoogleAccountSession)?) -> SignedInAccount? {
         guard let session, session.isSignedIn else { return nil }
-        return SignedInAccount(email: session.accountEmail)
+        return SignedInAccount(identity: session.credentialIdentity)
     }
 
     private static func status(of session: (any GoogleAccountSession)?) -> Status {

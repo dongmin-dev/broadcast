@@ -36,14 +36,16 @@ final class AppModel {
     func start() {
         engine.onChange = { [weak self] in self?.onChange?() }
         sync.onMeetingsChange = { [weak self] meetings in self?.meetingsChanged(meetings) }
-        sync.onProblemChange = { [weak self] problem in self?.syncProblemChanged(problem) }
+        sync.onProblemChange = { [weak self] _ in self?.onChange?() }
+        sync.onSessionOutcome = { [weak self] problem in self?.sessionOutcome(problem, from: .eventSync) }
         sync.primaryCalendarID = { [weak self] in self?.account.email }
         account.onAccountChange = { [weak self] account in self?.accountChanged(account) }
         account.onSignInWillStart = { [weak self] in self?.sync.isSuspended = true }
         account.onSignInDidEnd = { [weak self] succeeded in self?.signInEnded(succeeded: succeeded) }
         calendars.onChange = { [weak self] in self?.sync.calendarSelectionChanged() }
+        calendars.onSessionOutcome = { [weak self] problem in self?.sessionOutcome(problem, from: .calendarList) }
 
-        if account.isSignedIn { adoptAccountData(email: account.email, moment: .launchWithStoredSession) }
+        if account.isSignedIn { adoptAccountData(for: account.identity) }
         engine.setMeetings(sync.meetings)
         sync.isActive = account.isSignedIn
         sync.requestRefresh(.launch)
@@ -109,36 +111,44 @@ final class AppModel {
         sync.requestRefresh(.signedIn)
     }
 
-    private func syncProblemChanged(_ problem: SyncProblem?) {
+    private func sessionOutcome(_ problem: SyncProblem?, from check: AccountModel.SessionCheck) {
         switch problem {
-        case .signInRequired: account.sessionWasRejected()
-        case nil: account.sessionWasAccepted()
+        case .signInRequired: account.sessionWasRejected(by: check)
+        case nil: account.sessionWasAccepted(by: check)
         case .offline, .failed: break
         }
         onChange?()
     }
 
     private func accountChanged(_ signedIn: AccountModel.SignedInAccount?) {
-        calendars.reset()
-        if let signedIn {
-            adoptAccountData(email: signedIn.email, moment: .newSignIn)
-            sync.isActive = true
-            sync.requestRefresh(.signedIn)
-        } else {
+        guard let signedIn else {
+            calendars.reset()
             sync.isActive = false
             onSignInNeeded?()
+            onChange?()
+            return
         }
+        let previousSession = settings.accountDataOwner?.sessionID
+        adoptAccountData(for: signedIn.identity)
+        guard settings.accountDataOwner?.sessionID != previousSession || !sync.isActive else { return }
+        calendars.reset()
+        sync.isActive = true
+        sync.requestRefresh(.signedIn)
         onChange?()
     }
 
-    private func adoptAccountData(email: String?, moment: AccountDataOwnership.Moment) {
-        let decision = AccountDataOwnership.decide(storedOwner: settings.accountDataOwner, email: email, moment: moment)
-        if !decision.keepsData { forgetAccountData() }
-        settings.accountDataOwner = decision.owner
+    private func adoptAccountData(for credential: CredentialIdentity?) {
+        switch AccountDataOwnership.decide(owner: settings.accountDataOwner, credential: credential) {
+        case .keep(let owner):
+            settings.accountDataOwner = owner
+        case .startOver(let owner):
+            forgetAccountData()
+            settings.accountDataOwner = owner
+        }
     }
 
     private struct AccountData {
-        var owner: String?
+        var owner: CredentialIdentity?
         var watchedCalendarIDs: Set<String>?
         var snoozedMeetingIDs: Set<Meeting.ID>
         var plannerState: AlarmPlannerState
@@ -168,32 +178,19 @@ final class AppModel {
 }
 
 enum AccountDataOwnership {
-    enum Moment {
-        case launchWithStoredSession
-        case newSignIn
+    enum Decision: Equatable {
+        case keep(CredentialIdentity)
+        case startOver(CredentialIdentity?)
     }
 
-    struct Decision: Equatable {
-        var keepsData: Bool
-        var owner: String
-    }
-
-    static let unverifiedPrefix = "unverified:"
-
-    static func decide(storedOwner: String?, email: String?,
-                       moment: Moment, makeToken: () -> String = { UUID().uuidString }) -> Decision {
-        switch (moment, email) {
-        case (.newSignIn, nil):
-            return Decision(keepsData: false, owner: unverifiedPrefix + makeToken())
-        case (.newSignIn, let email?):
-            return Decision(keepsData: storedOwner == email, owner: email)
-        case (.launchWithStoredSession, nil):
-            guard let storedOwner, storedOwner.hasPrefix(unverifiedPrefix) else {
-                return Decision(keepsData: storedOwner == nil, owner: unverifiedPrefix + makeToken())
-            }
-            return Decision(keepsData: true, owner: storedOwner)
-        case (.launchWithStoredSession, let email?):
-            return Decision(keepsData: storedOwner == nil || storedOwner == email, owner: email)
+    static func decide(owner: CredentialIdentity?, credential: CredentialIdentity?) -> Decision {
+        guard let credential else { return .startOver(nil) }
+        guard let owner else { return .startOver(credential) }
+        if owner.sessionID == credential.sessionID {
+            var updated = credential
+            updated.accountID = credential.accountID ?? owner.accountID
+            return .keep(updated)
         }
+        return owner.isProvablySameAccount(as: credential) ? .keep(credential) : .startOver(credential)
     }
 }

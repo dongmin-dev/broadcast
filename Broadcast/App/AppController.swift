@@ -21,9 +21,9 @@ final class AppController {
             Logger(subsystem: "Broadcast", category: "App")
                 .error("Could not load bundled sound: \(error.localizedDescription)")
         }
-        let auth = GoogleSetup.configuration(bundle: bundle).map { GoogleAuth(configuration: $0) }
-        model = AppModel(settings: SettingsStore(defaults: defaults), session: auth,
-                         source: auth.map { GoogleCalendarClient(auth: $0) }, audio: loadedAudio)
+        let connection = GoogleSetup.configuration(bundle: bundle).map { GoogleAccountConnection(configuration: $0) }
+        model = AppModel(settings: SettingsStore(defaults: defaults), session: connection,
+                         source: connection.map { GoogleCalendarClient(auth: $0.auth) }, audio: loadedAudio)
     }
 
     func start() {

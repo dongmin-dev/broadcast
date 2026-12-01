@@ -10,6 +10,7 @@ protocol AlarmAudio: AnyObject {
     var audiblePosition: TimeInterval { get }
     var outputLatency: TimeInterval { get }
     var volume: Float { get set }
+    var resumeAfterOutputChange: (@MainActor (_ heardPosition: TimeInterval) -> Void)? { get set }
     @discardableResult func play(fromOffset offset: TimeInterval) -> Bool
     func stop()
 }
@@ -47,6 +48,8 @@ final class AudioPlayer: AlarmAudio {
     var volume: Float = 1 {
         didSet { node.volume = volume }
     }
+
+    var resumeAfterOutputChange: (@MainActor (_ heardPosition: TimeInterval) -> Void)?
 
     init(url: URL) throws {
         self.url = url
@@ -216,10 +219,12 @@ final class AudioPlayer: AlarmAudio {
         }
         engine.prepare()
         isPlaying = false
-        if wasPlaying {
-            play(fromOffset: position)
+        refreshOutputLatency()
+        guard wasPlaying else { return }
+        if let resumeAfterOutputChange {
+            resumeAfterOutputChange(position)
         } else {
-            refreshOutputLatency()
+            play(fromOffset: position)
         }
     }
 

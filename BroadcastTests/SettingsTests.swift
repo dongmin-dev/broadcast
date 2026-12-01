@@ -68,10 +68,17 @@ struct SettingsStoreTests {
 
     @Test func theAccountOwningTheDataSurvivesARelaunch() {
         let store = storage.makeStore()
-        store.accountDataOwner = "me@example.com"
-        #expect(storage.makeStore().accountDataOwner == "me@example.com")
+        let owner = CredentialIdentity(sessionID: "S1", accountID: "sub-1", email: "me@example.com")
+        store.accountDataOwner = owner
+        #expect(storage.makeStore().accountDataOwner == owner)
         store.accountDataOwner = nil
         #expect(storage.makeStore().accountDataOwner == nil)
+    }
+
+    @Test func anOwnerFromBeforeSessionOwnershipIsDropped() {
+        storage.defaults.set("me@example.com", forKey: SettingsStore.Key.legacyAccountDataOwner)
+        #expect(storage.makeStore().accountDataOwner == nil)
+        #expect(storage.defaults.object(forKey: SettingsStore.Key.legacyAccountDataOwner) == nil)
     }
 
     @Test func upgradingKeepsAlarmsOffAndTodaysMute() {
@@ -135,7 +142,8 @@ struct AccountModelTests {
 
         await account.signOut()
         #expect(account.status == .signedOut)
-        #expect(changes == [.init(email: "me@example.com"), nil])
+        #expect(changes.map { $0?.identity?.email } == ["me@example.com", nil])
+        #expect(changes.last == .some(nil))
     }
 
     @Test func switchingAccountsIsReported() async {
@@ -147,7 +155,35 @@ struct AccountModelTests {
         account.onAccountChange = { changes.append($0) }
         session.signInResult = .success("new@example.com")
         await account.signIn()
-        #expect(changes == [.init(email: "new@example.com")])
+        #expect(changes == [.init(identity: session.credentialIdentity)])
+        #expect(changes.first??.identity?.email == "new@example.com")
+    }
+
+    @Test func aReplacedCredentialIsReportedEvenWhenNothingElseDiffers() {
+        let session = FakeAccountSession()
+        session.isSignedIn = true
+        let account = AccountModel(session: session)
+        var changes: [AccountModel.SignedInAccount?] = []
+        account.onAccountChange = { changes.append($0) }
+        account.reload()
+        #expect(changes.isEmpty)
+        session.sessionID = "replacement"
+        account.reload()
+        #expect(changes.map { $0?.identity?.sessionID } == ["replacement"])
+    }
+
+    @Test func eachCheckClearsOnlyItsOwnRejection() {
+        let session = FakeAccountSession()
+        session.isSignedIn = true
+        let account = AccountModel(session: session)
+        account.sessionWasRejected(by: .eventSync)
+        account.sessionWasAccepted(by: .calendarList)
+        #expect(account.needsReauthentication)
+        account.sessionWasRejected(by: .calendarList)
+        account.sessionWasAccepted(by: .eventSync)
+        #expect(account.needsReauthentication)
+        account.sessionWasAccepted(by: .calendarList)
+        #expect(!account.needsReauthentication)
     }
 
     @Test func failedSignInShowsAMessageButCancellingDoesNot() async {
@@ -171,7 +207,7 @@ struct AccountModelTests {
         var changes: [AccountModel.SignedInAccount?] = []
         account.onAccountChange = { changes.append($0) }
 
-        account.sessionWasRejected()
+        account.sessionWasRejected(by: .eventSync)
         #expect(account.isSignedIn)
         #expect(account.needsReauthentication)
         #expect(!account.hasWorkingSession)
@@ -179,21 +215,21 @@ struct AccountModelTests {
         await account.signIn()
         #expect(!account.needsReauthentication)
         #expect(account.hasWorkingSession)
-        #expect(changes == [.init(email: "me@example.com")])
+        #expect(changes == [.init(identity: session.credentialIdentity)])
     }
 
     @Test func aRejectionClearsWhenSyncWorksAgainOrTheSessionEnds() {
         let session = FakeAccountSession()
         session.isSignedIn = true
         let account = AccountModel(session: session)
-        account.sessionWasRejected()
-        account.sessionWasAccepted()
+        account.sessionWasRejected(by: .eventSync)
+        account.sessionWasAccepted(by: .eventSync)
         #expect(!account.needsReauthentication)
-        account.sessionWasRejected()
+        account.sessionWasRejected(by: .calendarList)
         session.expireSession()
         account.reload()
         #expect(!account.needsReauthentication)
-        account.sessionWasRejected()
+        account.sessionWasRejected(by: .eventSync)
         #expect(!account.needsReauthentication)
     }
 
@@ -358,31 +394,78 @@ struct NetworkReturnTests {
 struct AccountDataOwnershipTests {
     typealias Ownership = AccountDataOwnership
 
-    func decide(_ stored: String?, _ email: String?, _ moment: Ownership.Moment) -> Ownership.Decision {
-        Ownership.decide(storedOwner: stored, email: email, moment: moment, makeToken: { "T" })
+    static let owner = CredentialIdentity(sessionID: "S1", accountID: "sub-a", email: "a@x.com")
+
+    @Test func theSameSessionKeepsItsDataAndLearnsItsIdentity() {
+        let emailLess = CredentialIdentity(sessionID: "S1", accountID: nil, email: nil)
+        let refreshed = CredentialIdentity(sessionID: "S1", accountID: "sub-a", email: "a@x.com")
+        #expect(Ownership.decide(owner: emailLess, credential: refreshed) == .keep(refreshed))
+        #expect(Ownership.decide(owner: Self.owner, credential: emailLess)
+                == .keep(CredentialIdentity(sessionID: "S1", accountID: "sub-a", email: nil)))
     }
 
-    @Test func knownEmailsMatchOnlyThemselves() {
-        #expect(decide("a@x.com", "a@x.com", .newSignIn) == .init(keepsData: true, owner: "a@x.com"))
-        #expect(decide("a@x.com", "b@x.com", .newSignIn) == .init(keepsData: false, owner: "b@x.com"))
-        #expect(decide(nil, "a@x.com", .newSignIn) == .init(keepsData: false, owner: "a@x.com"))
-        #expect(decide("unverified:T0", "a@x.com", .newSignIn).keepsData == false)
+    @Test func aNewSessionOfTheProvenSameAccountKeepsTheData() {
+        let replacement = CredentialIdentity(sessionID: "S2", accountID: "sub-a", email: nil)
+        #expect(Ownership.decide(owner: Self.owner, credential: replacement) == .keep(replacement))
     }
 
-    @Test func anUnknownEmailNeverMatchesOnSignIn() {
-        #expect(decide("unverified:T0", nil, .newSignIn) == .init(keepsData: false, owner: "unverified:T"))
-        #expect(decide("a@x.com", nil, .newSignIn).keepsData == false)
-        #expect(decide("", nil, .newSignIn).keepsData == false)
+    @Test(arguments: [
+        CredentialIdentity(sessionID: "S2", accountID: nil, email: "a@x.com"),
+        CredentialIdentity(sessionID: "S2", accountID: "sub-b", email: "a@x.com"),
+        CredentialIdentity(sessionID: "S2", accountID: nil, email: nil),
+    ])
+    func anyOtherReplacementStartsOver(replacement: CredentialIdentity) {
+        #expect(Ownership.decide(owner: Self.owner, credential: replacement) == .startOver(replacement))
+        let unidentifiedOwner = CredentialIdentity(sessionID: "S1", accountID: nil, email: "a@x.com")
+        #expect(Ownership.decide(owner: unidentifiedOwner, credential: replacement) == .startOver(replacement))
     }
 
-    @Test func aStoredSessionAtLaunchKeepsItsOwnData() {
-        #expect(decide("a@x.com", "a@x.com", .launchWithStoredSession).keepsData)
-        #expect(decide(nil, "a@x.com", .launchWithStoredSession) == .init(keepsData: true, owner: "a@x.com"))
-        #expect(decide("unverified:T0", nil, .launchWithStoredSession) == .init(keepsData: true, owner: "unverified:T0"))
-        #expect(decide(nil, nil, .launchWithStoredSession) == .init(keepsData: true, owner: "unverified:T"))
-        #expect(!decide("b@x.com", "a@x.com", .launchWithStoredSession).keepsData)
-        #expect(!decide("a@x.com", nil, .launchWithStoredSession).keepsData)
-        #expect(!decide("", nil, .launchWithStoredSession).keepsData)
+    @Test func dataWithoutAnOwnerOrACredentialIsNeverAdopted() {
+        #expect(Ownership.decide(owner: nil, credential: Self.owner) == .startOver(Self.owner))
+        #expect(Ownership.decide(owner: Self.owner, credential: nil) == .startOver(nil))
     }
 }
 
+@MainActor
+@Suite("Credential identity")
+struct CredentialIdentityTests {
+    static let configuration = GoogleAuthConfiguration(clientID: "client.apps.googleusercontent.com")
+
+    static func storedCredential(sessionID: String, accountID: String?, email: String?) throws -> Data {
+        var json: [String: Any] = [
+            "accessToken": "token", "accessTokenExpiry": Date.distantFuture.timeIntervalSinceReferenceDate,
+            "refreshToken": "refresh", "grantedScopes": configuration.scopes,
+            "clientID": configuration.clientID, "sessionID": sessionID,
+        ]
+        json["accountID"] = accountID
+        json["email"] = email
+        return try JSONSerialization.data(withJSONObject: json)
+    }
+
+    @Test func isReadFromTheStoredCredentialWithoutTheNetwork() async throws {
+        let base = InMemoryCredentialStore()
+        let data = try Self.storedCredential(sessionID: "S1", accountID: "sub-1", email: "me@example.com")
+        try base.setData(data, forKey: "google-oauth-credential")
+        let connection = GoogleAccountConnection(configuration: Self.configuration, store: base)
+        #expect(connection.isSignedIn)
+        #expect(connection.credentialIdentity
+                == CredentialIdentity(sessionID: "S1", accountID: "sub-1", email: "me@example.com"))
+        #expect(await connection.auth.isCurrentSession("S1"))
+        #expect(connection.accountEmail == "me@example.com")
+    }
+
+    @Test func followsWritesAndRemovals() throws {
+        let store = IdentityRecordingCredentialStore(base: InMemoryCredentialStore())
+        #expect(store.identity == nil)
+        try store.setData(Self.storedCredential(sessionID: "S1", accountID: nil, email: nil), forKey: "credential")
+        #expect(store.identity == CredentialIdentity(sessionID: "S1", accountID: nil, email: nil))
+        try store.setData(Data("other".utf8), forKey: "unrelated")
+        #expect(store.identity?.sessionID == "S1")
+        try store.removeData(forKey: "unrelated")
+        #expect(store.identity?.sessionID == "S1")
+        try store.setData(Self.storedCredential(sessionID: "S2", accountID: "sub", email: nil), forKey: "credential")
+        #expect(store.identity?.sessionID == "S2")
+        try store.removeData(forKey: "credential")
+        #expect(store.identity == nil)
+    }
+}
