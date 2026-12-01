@@ -471,20 +471,42 @@ private func userVisibleFields(_ p: AlarmPresentation) -> [String] {
     }
 
     @Test(arguments: [AlarmSettings(), AlarmSettings(mutedThrough: at(0))])
-    func lateWakeAfterTimedMuteClosesMuteAtItsDeadline(afterExpiry: AlarmSettings) {
+    func lateWakeAfterTimedMuteKeepsDeadlineButMissedCountdownDoesNotSilenceNextAlarm(afterExpiry: AlarmSettings) {
         let a = mtg("a", "Alpha", at: 1)
-        let b = mtg("b", "Beta", at: 20)
+        let b = mtg("b", "Beta", at: 60)
         let p1 = plan([a, b], -100, settings: AlarmSettings(mutedThrough: at(0)))
         #expect(p1.nextWakeDate == at(0))
         let onTime = plan([a, b], 0, settings: afterExpiry, state: p1.state)
         #expect(onTime.audio == .play(offset: beat - 1, meetingID: "a"))
         let late = plan([a, b], 2, settings: afterExpiry, state: p1.state)
-        #expect(late.state.decision(for: "a") == .sound)
-        #expect(late.audio == .keepPlaying(meetingID: "a"))
-        #expect(late.text == "Beta in 18 seconds...")
+        #expect(late.state.allAlarmsBlocked.map(\.to) == [at(0)])
+        #expect(late.state.decision(for: "a") == .silent)
+        #expect(late.state.decision(for: "b") == .sound)
+        #expect(late.audio == .play(offset: beat - 58, meetingID: "b"))
+        #expect(late.text == "Beta in 0:58")
         let next = plan([a, b], 10, settings: afterExpiry, state: late.state)
-        #expect(next.audio == .none)
-        #expect(next.text == "Beta in 10 seconds...")
+        #expect(next.audio == .play(offset: beat - 50, meetingID: "b"))
+        #expect(next.text == "Beta in 0:50")
+    }
+
+    @Test func lateWakeMatchesStatelessPlannerAfterMissedCountdown() {
+        let a = mtg("a", "Alpha", at: 1)
+        let b = mtg("b", "Beta", at: 60)
+        let p1 = plan([a, b], -100, settings: AlarmSettings(mutedThrough: at(0)))
+        let observedUnmuteAtWake = plan([a, b], 2, settings: AlarmSettings(mutedThrough: at(2)), state: p1.state)
+        let late = plan([a, b], 2, state: p1.state)
+        #expect(userVisibleFields(late) == userVisibleFields(observedUnmuteAtWake))
+    }
+
+    @Test func countdownObservedAfterDeadlineStillOwnsRingOut() {
+        let a = mtg("a", "Alpha", at: 1)
+        let b = mtg("b", "Beta", at: 20)
+        let p1 = plan([a, b], -100, settings: AlarmSettings(mutedThrough: at(0)))
+        let p2 = plan([a, b], 0.5, state: p1.state)
+        #expect(p2.audio == .play(offset: beat - 0.5, meetingID: "a"))
+        let p3 = plan([a, b], 2, playingTune: AlarmTune(a), state: p2.state)
+        #expect(p3.audio == .keepPlaying(meetingID: "a"))
+        #expect(p3.text == "Beta in 18 seconds...")
     }
 
     @Test func muteRenewedAfterUnobservedExpiryStartsANewBlockedPeriod() {
@@ -494,9 +516,10 @@ private func userVisibleFields(_ p: AlarmPresentation) -> [String] {
         let p2 = plan([a, b], 5, settings: AlarmSettings(mutedThrough: at(3600)), state: p1.state)
         #expect(p2.audio == .none)
         #expect(p2.text == nil)
+        #expect(p2.state.allAlarmsBlocked.map(\.from) == [at(-100), at(5)])
+        #expect(p2.state.allAlarmsBlocked.map(\.to) == [at(0), nil])
         let p3 = plan([a, b], 10, state: p2.state)
-        #expect(p3.audio == .none)
-        #expect(p3.text == "Beta in 10 seconds...")
+        #expect(p3.audio == .play(offset: beat - 10, meetingID: "b"))
     }
 
     @Test func manualUnmuteBeforeDeadlineClosesMuteWhenObserved() {
@@ -504,6 +527,7 @@ private func userVisibleFields(_ p: AlarmPresentation) -> [String] {
         let b = mtg("b", "Beta", at: 20)
         let p1 = plan([a, b], -100, settings: AlarmSettings(mutedThrough: at(3600)))
         let p2 = plan([a, b], 2, state: p1.state)
+        #expect(p2.state.allAlarmsBlocked.map(\.to) == [at(2)])
         #expect(p2.audio == .play(offset: beat - 18, meetingID: "b"))
         #expect(p2.text == "Beta in 0:18")
     }
@@ -513,6 +537,7 @@ private func userVisibleFields(_ p: AlarmPresentation) -> [String] {
         let b = mtg("b", "Beta", at: 20)
         let p1 = plan([a, b], -100, settings: AlarmSettings(alarmsEnabled: false, mutedThrough: at(0)))
         let p2 = plan([a, b], 2, settings: AlarmSettings(mutedThrough: at(0)), state: p1.state)
+        #expect(p2.state.allAlarmsBlocked.map(\.to) == [at(2)])
         #expect(p2.audio == .play(offset: beat - 18, meetingID: "b"))
     }
 
@@ -522,8 +547,8 @@ private func userVisibleFields(_ p: AlarmPresentation) -> [String] {
         let p1 = plan([a, b], -100, settings: AlarmSettings(alarmsEnabled: false, mutedThrough: at(0)))
         let p2 = plan([a, b], -50, settings: AlarmSettings(mutedThrough: at(0)), state: p1.state)
         let p3 = plan([a, b], 2, state: p2.state)
-        #expect(p3.audio == .keepPlaying(meetingID: "a"))
-        #expect(p3.text == "Beta in 18 seconds...")
+        #expect(p3.state.allAlarmsBlocked.map(\.to) == [at(0)])
+        #expect(p3.audio == .play(offset: beat - 18, meetingID: "b"))
     }
 
     @Test func disablingAfterUnobservedMuteExpiryDoesNotReachBackToDeadline() {
@@ -531,9 +556,8 @@ private func userVisibleFields(_ p: AlarmPresentation) -> [String] {
         let b = mtg("b", "Beta", at: 20)
         let p1 = plan([a, b], -100, settings: AlarmSettings(mutedThrough: at(0)))
         let p2 = plan([a, b], 5, settings: AlarmSettings(alarmsEnabled: false), state: p1.state)
-        let p3 = plan([a, b], 10, state: p2.state)
-        #expect(p3.audio == .none)
-        #expect(p3.text == "Beta in 10 seconds...")
+        #expect(p2.state.allAlarmsBlocked.map(\.from) == [at(-100), at(5)])
+        #expect(p2.state.allAlarmsBlocked.map(\.to) == [at(0), nil])
     }
 
     @Test func lateWakePastMutedTuneRingOutStillLetsNextAlarmSound() {
@@ -565,9 +589,9 @@ private func userVisibleFields(_ p: AlarmPresentation) -> [String] {
         let p1 = plan([], -100, settings: AlarmSettings(mutedThrough: at(0)))
         let p2 = plan([], 1, state: p1.state)
         #expect(p2.state.allAlarmsBlocked.count == 1)
-        let kept = plan([], AlarmPlannerState.blockedPeriodRetention - 1, state: p2.state)
+        let kept = plan([], 1 + AlarmPlannerState.blockedPeriodRetention - 0.5, state: p2.state)
         #expect(kept.state.allAlarmsBlocked.count == 1)
-        let pruned = plan([], AlarmPlannerState.blockedPeriodRetention, state: p2.state)
+        let pruned = plan([], 1 + AlarmPlannerState.blockedPeriodRetention, state: p2.state)
         #expect(pruned.state.allAlarmsBlocked.isEmpty)
     }
 

@@ -49,9 +49,12 @@ public struct AlarmPlannerState: Codable, Sendable, Equatable, Hashable {
         var from: Date
         var to: Date?
         var scheduledEnd: Date?
+        var endObservedAt: Date?
 
-        func contains(_ date: Date) -> Bool {
-            from <= date && to.map { date <= $0 } ?? true
+        var lastUnobservedMoment: Date? { endObservedAt ?? to }
+
+        func keptTuneSilent(startingAt date: Date) -> Bool {
+            from <= date && lastUnobservedMoment.map { date <= $0 } ?? true
         }
     }
 
@@ -90,8 +93,8 @@ public struct AlarmPlannerState: Codable, Sendable, Equatable, Hashable {
     }
 
     func tuneWasBlockedAtStart(of meeting: Meeting) -> Bool {
-        allAlarmsBlocked.contains { $0.contains(meeting.start) }
-            || snoozed[meeting.id, default: []].contains { $0.contains(meeting.start) }
+        allAlarmsBlocked.contains { $0.keptTuneSilent(startingAt: meeting.start) }
+            || snoozed[meeting.id, default: []].contains { $0.keptTuneSilent(startingAt: meeting.start) }
     }
 
     mutating func observe(_ settings: AlarmSettings, now: Date) {
@@ -106,6 +109,7 @@ public struct AlarmPlannerState: Codable, Sendable, Equatable, Hashable {
         if let open = periods.indices.last, periods[open].to == nil {
             if let deadline = periods[open].scheduledEnd, deadline <= now {
                 periods[open].to = deadline
+                periods[open].endObservedAt = now
             } else if !isBlocked {
                 periods[open].to = now
             }
@@ -123,7 +127,7 @@ public struct AlarmPlannerState: Codable, Sendable, Equatable, Hashable {
     mutating func prune(now: Date) {
         entries = entries.filter { $0.value.expires > now }
         func stillMatters(_ period: BlockedPeriod) -> Bool {
-            period.to.map { $0.addingTimeInterval(Self.blockedPeriodRetention) > now } ?? true
+            period.lastUnobservedMoment.map { $0.addingTimeInterval(Self.blockedPeriodRetention) > now } ?? true
         }
         allAlarmsBlocked.removeAll { !stillMatters($0) }
         snoozed = snoozed.compactMapValues { periods in
