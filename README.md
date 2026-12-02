@@ -10,9 +10,9 @@ independent implementation for macOS 27 and later.
 ## What it does
 
 - Lives in the menu bar. There is no Dock icon unless one of its windows is open.
-- Watches the Google calendars you choose for meetings with an online link (Google Meet,
-  Zoom, Teams, Webex and others), found in the event's conference data, location or
-  notes.
+- Watches the Google calendars you choose for meetings with an online link: the event's
+  conference link, or a known provider's link (Google Meet, Zoom, Teams, Webex and
+  others) in its location or notes.
 - Starts the tune 1:30.09 before the meeting, so its final beat is heard at the start.
   The menu bar counts down (`Standup in 1:31`). The red background flashes from 0:08 and
   faster from 0:03. On the beat it reads `Standup is live!` for 30 seconds, while the

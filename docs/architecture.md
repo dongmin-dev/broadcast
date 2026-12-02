@@ -19,8 +19,9 @@ App folders: `App/` (entry point, `AppModel` wiring, `AppController`, system eve
 
 ```
 Google Calendar API
-  │  GoogleCalendarClient: paged, singleEvents=true, up to 3 retries (0.5 s → 16 s backoff),
-  │  every call pinned to one sign-in session
+  │  GoogleCalendarClient: paged, singleEvents=true, every call pinned to one sign-in session;
+  │  429, rate-limit 403 and 500/502/503/504 retried up to 3 times after 0.5 s, 1 s, 2 s, or after the
+  │  server's Retry-After when that is 16 s or less (longer: no retry)
   ▼
 CalendarSync ─ window: start of local day → next midnight + 3 h
   │  refreshes: launch, every 5 min, wake, network back, day change, time-zone or clock
@@ -46,7 +47,9 @@ SettingsStore (cache, survives launches and offline)  ──►  AlarmEngine.set
 
 The menu is built from `AlarmPlanner.todayMeetings`: qualifying meetings that start
 before local midnight and have not been live for more than 30 s. A meeting qualifies when it is not
-all-day, cancelled or declined by you and has a link from a known provider.
+all-day, cancelled or declined by you and has a meeting link: the event's structured
+conference URL, whatever its domain, or else the first link in the location or notes
+that matches a known provider (Google Meet, Zoom, Teams, Webex and others).
 
 ## Alarm timeline
 
@@ -63,7 +66,9 @@ launch by `FinalBeatDetector`, is at 90.09 s.
 | `T + 30 s` | Symbol only | |
 
 - **Late start** (launch, wake or sync inside the window): the tune starts from file
-  position `90.09 − seconds remaining + output latency`, so the beat still lands on `T`.
+  position `90.09 − seconds remaining + output latency`, so the beat still lands on `T`
+  when more time remains than the output latency. With less, the seek lands past the
+  final beat and the beat is not heard; the menu bar still shows "is live!".
 - **Back-to-back**: the check is made when the countdown would open (`T − 90.09 s`), not
   at `T`. If another qualifying meeting (snoozed ones included) has started and not
   ended by then, an earlier tune that sounds is still playing, or this tune would
