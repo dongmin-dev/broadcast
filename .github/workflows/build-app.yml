@@ -84,28 +84,7 @@ jobs:
         run: rm -f Config/Secrets.xcconfig
 
       - name: Verify signature, entitlements and client ID
-        run: |
-          codesign --verify --deep --strict --verbose=2 "$APP_PATH"
-          entitlements="$RUNNER_TEMP/entitlements.plist"
-          codesign --display --entitlements - --xml "$APP_PATH" > "$entitlements"
-          missing=0
-          for key in com.apple.security.app-sandbox com.apple.security.network.client com.apple.security.network.server; do
-            if [ "$(plutil -extract "$key" raw -o - "$entitlements" 2>/dev/null)" = "true" ]; then
-              echo "Entitlement present: $key"
-            else
-              echo "::error title=Missing entitlement::$key is not set to true in the signed app."
-              missing=1
-            fi
-          done
-          if [ -n "$(plutil -extract com.apple.security.get-task-allow raw -o - "$entitlements" 2>/dev/null)" ]; then
-            echo "::error title=Debug entitlement present::com.apple.security.get-task-allow must not be in a Release build."
-            missing=1
-          fi
-          if [ -z "$(plutil -extract GoogleClientID raw -o - "$APP_PATH/Contents/Info.plist" 2>/dev/null)" ]; then
-            echo "::error title=Client ID not embedded::GoogleClientID is empty in the built Info.plist."
-            missing=1
-          fi
-          exit "$missing"
+        run: .github/scripts/verify-app.sh "$APP_PATH"
 
       - name: Zip Broadcast.app
         run: |
