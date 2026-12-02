@@ -1,144 +1,154 @@
 # Broadcast
 
-A macOS 27+ menu-bar app that plays a theme tune before your Google Calendar meetings,
-timed so that the tune's **final beat lands exactly on the meeting start**. The tune then
-rings out for about five seconds. Personal use for now.
+A macOS menu-bar app that plays the BBC News theme before your Google Calendar meetings,
+timed so that the tune's final beat lands exactly as the meeting starts.
 
-## Requirements
+The idea is Riley Walz's: [“made my computer dramatically play BBC news music before
+every meeting”](https://x.com/rtwlz/status/2036082537949434164). Broadcast is an
+independent implementation for macOS 27 and later.
 
-- macOS 27.0 or later
-- Xcode 27 (Swift 6)
+## What it does
 
-## Project layout
+- Lives in the menu bar. There is no Dock icon unless one of its windows is open.
+- Watches the Google calendars you choose for meetings with an online link (Google Meet,
+  Zoom, Teams, Webex and others), found in the event's conference data, location or
+  notes.
+- Starts the tune 1:30.09 before the meeting, so its final beat is heard at the start.
+  The menu bar counts down (`Standup in 1:31`). The red background flashes from 0:08 and
+  faster from 0:03. On the beat it reads `Standup is live!` for 30 seconds, while the
+  tune rings out for about 5 more seconds.
+- A meeting that starts while another is still running gets a silent countdown with no
+  red (`Retro in 12 seconds...`).
+- The menu lists the rest of today's online meetings, each with Join Meeting and Snooze
+  Alarm. It also has Mute Alarms for the Rest of Today and a master switch (Turn Alarms
+  Off/On).
 
-```
-Broadcast.xcodeproj        Xcode project (file-system-synchronized groups: add files
-                           under Broadcast/ or BroadcastTests/ without touching the project)
-Broadcast/                 App target sources and resources
-  App/                     Entry point, AppDelegate, AppModel (sign-in, sync and alarm
-                           wiring, tested with fakes), AppController (status item, menu,
-                           windows), main menu, system events
-  Account/                 Google sign-in state (wraps GoogleCalendarKit.GoogleAuth)
-  Calendar/                Calendar sync, event-to-meeting mapping, calendar choice
-  Alarm/                   AlarmEngine: drives the status item and audio from AlarmPlanner
-  Settings/                Persisted settings (UserDefaults) and Open at Login
-  StatusBar/               Status item display model, renderer (red flash), controller
-  Menu/                    Status menu model and menu
-  Windows/                 WindowCoordinator, Onboarding, Settings and About windows
-  Audio/                   AudioPlayer (AVAudioEngine) and FinalBeatDetector
-  Debug/                   Debug-only demo alarm
-  Resources/sound.mp3      Theme tune; its final beat (measured from the file at
-                           launch, about 1:30.09) lands on the meeting start
-  AppIcon.icon             App icon (Icon Composer)
-BroadcastTests/            Unit tests (Swift Testing, hosted in the app)
-Packages/BroadcastCore     Meeting model, link detection, AlarmPlanner, AlarmSettings
-Packages/GoogleCalendarKit Google OAuth (loopback + PKCE) and Calendar API client
-Config/                    Base.xcconfig, Info.plist additions, secrets template
-docs/                      Google OAuth setup guide
-```
+## Engineering notes
 
-## Google sign-in
+**The alarm is a pure function.** `AlarmPlanner.presentation` in `BroadcastCore` takes
+the meetings, the current time, the alarm settings, the planner's previous state and the
+tune's beat offset and length. It returns what to show, how to flash, the audio
+command, when to ask again, and its new state. It reads no clock and touches no timer,
+audio or storage, so each edge case is a test with fixed dates: back-to-back meetings,
+launching mid-countdown, a meeting moved or snoozed while its tune plays, a mute that
+expires while the Mac is asleep. The returned `AlarmPlannerState` is `Codable` and remembers
+per-meeting sound/silent decisions, so a silent back-to-back countdown stays silent
+after a calendar refresh drops the earlier meeting.
 
-Follow [docs/google-oauth-setup.md](docs/google-oauth-setup.md) once to create a Desktop
-OAuth client, then put its values in `Config/Secrets.xcconfig` (git-ignored):
+**Scheduled against the audio clock, not the wall clock.** Playback uses
+`AVAudioEngine`. Output latency is `presentationLatency` plus the device's safety offset
+and IO buffer, read from Core Audio, because `presentationLatency` alone leaves those
+out. The tune starts that much early, so the beat is *heard* on time over Bluetooth.
+While it plays, the countdown is derived from the audible sample position, so “is live!”
+appears with the beat. If the output device changes mid-countdown (headphones connect),
+the tune restarts from the meeting deadline using the new device's latency.
 
-```sh
-cp Config/Secrets.example.xcconfig Config/Secrets.xcconfig
-# then set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET
-```
+**The final beat is measured, not hard-coded.** At launch `FinalBeatDetector` scans
+the last 15 s of `sound.mp3`: 1024-sample Hann frames every 5 ms, positive spectral flux,
+then the last local peak that reaches 70% of the strongest. For the bundled file that
+gives 90.09 s in a 95.03 s decode; a test pins it to within 50 ms. A different tune
+needs no code change.
 
-The values reach the app as the Info.plist keys `GoogleClientID` and
-`GoogleClientSecret`. Without them the app still builds and launches: onboarding,
-Settings and the menu say Google sign-in is not set up and point at the guide, and the
-test alarm still works.
+**Google OAuth for a desktop app.** A Desktop OAuth client, the system browser, and a
+loopback redirect on `127.0.0.1` with a random port. The `NWListener` accepts only local
+connections and rejects callbacks with the wrong `state`. PKCE uses S256 with a
+64-byte random verifier. Scopes are `calendar.events.readonly`,
+`calendar.calendarlist.readonly` and `openid`; `openid` is there only to get the
+account's stable ID. Tokens live in the Keychain (`AfterFirstUnlockThisDeviceOnly`).
+Cached meetings, calendar choice, snoozes and alarm decisions belong to the stored
+sign-in. A new sign-in discards them unless Google's account ID matches; an equal email
+is not enough.
 
-The sandbox entitlements are `network.client` (Google APIs) and `network.server` (the
-loopback listener used only while signing in). Tokens go to the login Keychain, which
-needs no extra entitlement.
+**Swift 6 with complete strict concurrency.** The app target builds with
+`SWIFT_VERSION = 6.0` and `SWIFT_STRICT_CONCURRENCY = complete`; both packages use
+tools version 6.2. UI, engine and audio state are `@MainActor`; models crossing actors
+are `Sendable` values. Core Audio listeners hop to the main actor; the one store that
+any thread may call guards its state with a `Mutex`.
 
-## Build and run
+**Menu-bar-only.** `LSUIElement` is set. `WindowCoordinator` switches the activation
+policy to `.regular` while Onboarding, Settings or About is open and back to `.accessory`
+when the last one closes. About is a tracked window rather than the standard panel, so
+the Dock icon stays while it is open.
 
-Open `Broadcast.xcodeproj` in Xcode and run the `Broadcast` scheme, or from the
-command line:
+**Accessibility.** The red background toggles every 500 ms (slow) and every 200 ms
+(fast), both under three flashes per second. With Reduce Motion or Dim Flashing Lights
+on, the item stays steady red instead. Its accessibility label carries the countdown
+text and whether alarms are off or muted.
 
-```sh
-xcodebuild -project Broadcast.xcodeproj -scheme Broadcast \
-  -destination 'platform=macOS' CODE_SIGN_IDENTITY=- build
-```
+**No comments in code.** [`CLAUDE.md`](CLAUDE.md) forbids them except for behaviour
+the project cannot change. About 6,000 lines of Swift carry 18 comment lines, all of that
+kind: a Google API quirk, an AppKit limitation, a Core Audio gap. Intent lives in names
+(`stopCountdownThatMissedItsBeat`), types (`AudioCommand.play/keepPlaying/none`) and
+tests that pin behaviour.
 
-The app lives in the menu bar (the broadcast symbol, slashed when alarms are off or
-muted for today). The onboarding window opens at first launch and whenever you are
-signed out: welcome, sign in with Google, choose calendars, play a test alarm, done.
-Settings (⌘,) has the account, calendars to watch, alarm volume, a test alarm and Open
-at Login. The Dock icon shows only while one of these windows is open.
+**Tests.** 444 Swift Testing tests: 98 for `BroadcastCore`, 125 for `GoogleCalendarKit`,
+221 for the app. None needs a Google account or the network. Fakes stand in for the
+HTTP transport, the browser, the Keychain API, the calendar source, the account session,
+audio, timers, the clock, the status item and `NSApplication`. `AppModelTests` drives
+sign-in → calendar choice → sync → alarm end to end with these fakes. The test of
+`FinalBeatDetector` runs on the bundled file.
 
-## How it works
+More in [docs/architecture.md](docs/architecture.md).
 
-- **Sync.** Broadcast fetches the chosen calendars from the start of the local day to
-  midnight plus three hours, so an alarm whose countdown starts before midnight for a
-  meeting just after it is not missed. It refreshes every five minutes, on wake, when
-  the network comes back, at the day change, on a time-zone change and when the menu
-  opens (at most once a minute, measured on a monotonic clock so changing the system
-  clock cannot pause refreshes). Changing the calendar choice discards a fetch that is
-  still running for the old choice. An invite that appears on several watched calendars
-  becomes one meeting: your own (primary) copy decides whether you declined, a video
-  link from any copy is kept, and its ID (iCalUID plus occurrence) stays the same
-  whichever copies are watched, so snoozes stick. When a fetch fails, the last good list stays in use
-  (it is also cached across launches) and the menu shows one quiet line: Offline, Can’t
-  Update Calendar, or Sign In to Google Calendar…. If Google rejects a session that
-  is still stored, that line and Settings offer Sign In Again (Settings keeps Sign Out
-  too). Cached meetings, the calendar choice, snoozes and per-meeting alarm
-  decisions belong to the stored sign-in: its session ID, read from the Keychain
-  credential without a network call. They survive a later email or token refresh of
-  that sign-in, and any new sign-in discards them unless Google's account ID proves it
-  is the same account (an equal email is not enough). Alarms Off, today's mute and
-  volume always stay. Sign
-  Out discards them before waiting for Google to revoke the token, and puts them back if
-  the Keychain refuses to remove the sign-in. Syncing pauses while a sign-in is in
-  progress, including refreshes that were queued before it began. A calendar that
-  Google reports as deleted loses its meetings at once. If event sync or the calendar list in
-  Settings finds the session expired, Settings offers Sign In Again until that same
-  check succeeds or you sign in again. Deselecting a calendar rebuilds its meetings from the copies
-  still watched, at once and even offline.
-- **Alarm.** `AlarmEngine` asks `AlarmPlanner` what to show and play, using the tune's
-  measured final beat and its length. Playback starts ahead by the output latency
-  (Bluetooth included), so the beat is *heard* on the start. While the tune plays, the
-  countdown is read from the audio clock, so “is live!” appears when the final beat is
-  heard. If playback fails or is interrupted during the countdown it restarts at the
-  right point; a meeting that is moved, snoozed or muted stops its tune, during the
-  ring-out too. When the audio output changes during the countdown, the tune restarts
-  from the meeting start using the new output's latency (just before the final beat if
-  the new output is too slow to make the deadline); during the ring-out it carries on
-  from what was last heard.
-  - idle: symbol only
-  - countdown: `Standup in 1:31` from the final-beat offset before the start; the red
-    background flashes slowly from 0:08 and faster from 0:03 (text stays steady;
-    steady red with Reduce Motion or Dim Flashing Lights)
-  - `Standup is live!` on the final beat, normal look, for 30 seconds while the tune
-    rings out
-  - back-to-back (another meeting still running): `Retro in 12 seconds...`, no sound,
-    no red
-  - snoozed meetings, muted for the rest of today, and alarms off produce nothing
-  - Stop Sound stops the tune only; the countdown, red flash and “is live!” carry on,
-    for the test alarm and the demo too
-- **Menu.** The rest of today's meetings that have an online link, each with Join
-  Meeting and Snooze Alarm (per occurrence), plus Mute Alarms for the Rest of Today
-  (stored as an expiry at the next local midnight) and Turn Alarms Off/On.
-- **Persistence.** Alarm settings, the planner's per-meeting sound/silent decisions,
-  the calendar choice, volume, onboarding completion, the last meeting list and the
-  account it belongs to are in `UserDefaults`. Alarms Off and today's mute from earlier
-  builds are carried over.
+## Tech stack
 
-In Debug builds the menu also has **Run Demo Alarm** (a 20-second countdown through
-the real engine) and **Show Onboarding**.
+- Swift 6, SwiftUI for windows, AppKit (`NSStatusItem`, `NSMenu`) for the menu bar
+- AVFoundation (`AVAudioEngine`), Core Audio, Accelerate (vDSP) for the beat detector
+- Network (`NWListener`) and Security (Keychain, `SecRandomCopyBytes`) for OAuth
+- Google Calendar API v3 over `URLSession`; no third-party dependencies
+- Swift Testing; GitHub Actions
 
-## Test
+## Build it yourself
+
+Broadcast is not distributed as a binary. Requirements: macOS 27 and, for path A,
+Xcode 27. Either path needs your own Google OAuth client; create one with
+[docs/google-oauth-setup.md](docs/google-oauth-setup.md) (about ten minutes, free).
+
+**A. Xcode**
 
 ```sh
-xcodebuild -project Broadcast.xcodeproj -scheme Broadcast \
-  -destination 'platform=macOS' CODE_SIGN_IDENTITY=- test
+git clone https://github.com/dongmin-dev/broadcast.git
+cd broadcast
+cp Config/Secrets.example.xcconfig Config/Secrets.xcconfig   # git-ignored
+# set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in it
+open Broadcast.xcodeproj                                      # run the Broadcast scheme
 ```
 
-All tests run without Google credentials: sync, engine, onboarding, settings and the
-whole sign-in → calendar choice → sync → alarm path (`AppModelTests`) use fake calendar
-sources, sessions, clocks, timers and audio.
+Without the values the app still builds and runs, and says Google sign-in isn't set up.
+
+**B. GitHub Actions in your fork**
+
+1. Fork the repository. The workflow refuses to build in the upstream repository.
+2. In your fork, under **Settings → Secrets and variables → Actions**, add the repository
+   secrets `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`.
+3. Under **Actions**, run **Build App** ([`.github/workflows/build-app.yml`](.github/workflows/build-app.yml)).
+4. Download the artifact **Broadcast** from the run, unzip it until you have
+   `Broadcast.app`, and move that to `/Applications`.
+5. The app is ad hoc signed, not notarized, so Gatekeeper blocks the first launch. Open
+   it once, then go to **System Settings → Privacy & Security** and click **Open Anyway**.
+   Or clear the download quarantine yourself:
+
+   ```sh
+   xattr -dr com.apple.quarantine /Applications/Broadcast.app
+   ```
+
+Tests run on every pull request ([`.github/workflows/tests.yml`](.github/workflows/tests.yml)).
+Locally:
+
+```sh
+swift test --package-path Packages/BroadcastCore
+swift test --package-path Packages/GoogleCalendarKit
+xcodebuild test -project Broadcast.xcodeproj -scheme Broadcast -destination 'platform=macOS' CODE_SIGN_IDENTITY=-
+```
+
+## How it was built
+
+The owner directed a team of AI coding agents. Each task ran on its own branch and
+pull request, and was merged only after an independent automated code review and the
+full test run passed. Decisions and the review follow-ups are in the pull request
+history.
+
+## Audio notice
+
+The bundled theme (`Broadcast/Resources/sound.mp3`) is the property of the BBC. It is
+included for personal use only and is not covered by any licence of this repository.
