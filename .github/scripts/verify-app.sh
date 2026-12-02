@@ -9,9 +9,16 @@ required_entitlements=(
 )
 forbidden_entitlement=com.apple.security.get-task-allow
 
+escaped_key_path() {
+  printf '%s' "${1//./\\.}"
+}
+
 plist_value() {
-  local key_path="${2//./\\.}"
-  plutil -extract "$key_path" raw -o - "$1" 2>/dev/null || true
+  plutil -extract "$(escaped_key_path "$2")" raw -o - "$1" 2>/dev/null || true
+}
+
+plist_bool() {
+  plutil -extract "$(escaped_key_path "$2")" raw -expect bool -o - "$1" 2>/dev/null || true
 }
 
 codesign --verify --deep --strict --verbose=2 "$app_path"
@@ -22,10 +29,10 @@ codesign --display --entitlements - --xml "$app_path" > "$entitlements" 2>/dev/n
 
 failed=0
 for key in "${required_entitlements[@]}"; do
-  if [ "$(plist_value "$entitlements" "$key")" = "true" ]; then
+  if [ "$(plist_bool "$entitlements" "$key")" = "true" ]; then
     echo "Entitlement present: $key"
   else
-    echo "::error title=Missing entitlement::$key is not set to true in the signed app."
+    echo "::error title=Missing entitlement::$key is not the boolean true in the signed app."
     failed=1
   fi
 done

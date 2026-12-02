@@ -14,19 +14,19 @@ env:
   DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
 
 jobs:
-  upstream-refusal:
-    name: Refuse to build in the upstream repository
-    if: github.repository == 'dongmin-dev/broadcast'
+  non-fork-refusal:
+    name: Refuse to build outside a fork
+    if: github.event.repository.fork != true
     runs-on: ubuntu-latest
     steps:
       - name: Explain why no app is built here
         run: |
-          echo "::error title=Build App runs only in forks::${{ github.repository }} never publishes a build of Broadcast because the app bundles a copyrighted theme tune. Fork the repository, add the GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET repository secrets, and run Build App in your fork."
+          echo "::error title=Build App runs only in forks::${{ github.repository }} is not a fork, and no build of Broadcast is ever published outside a fork because the app bundles a copyrighted theme tune. Fork the repository, add the GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET repository secrets, and run Build App in your fork."
           exit 1
 
   build:
     name: Build Broadcast.app
-    if: github.repository != 'dongmin-dev/broadcast'
+    if: github.event.repository.fork == true
     runs-on: xcode-27
     timeout-minutes: 45
     steps:
