@@ -17,8 +17,9 @@ independent implementation for macOS 27 and later.
   The menu bar counts down (`Standup in 1:31`). The red background flashes from 0:08 and
   faster from 0:03. On the beat it reads `Standup is live!` for 30 seconds, while the
   tune rings out for about 5 more seconds.
-- A meeting that starts while another is still running gets a silent countdown with no
-  red (`Retro in 12 seconds...`).
+- If another online meeting is still running when a countdown would begin (1:30.09
+  before the start), or another tune would overlap, that countdown is silent with no red
+  (`Retro in 12 seconds...`).
 - The menu lists the rest of today's online meetings, each with Join Meeting and Snooze
   Alarm. It also has Mute Alarms for the Rest of Today and a master switch (Turn Alarms
   Off/On).
@@ -38,10 +39,13 @@ after a calendar refresh drops the earlier meeting.
 **Scheduled against the audio clock, not the wall clock.** Playback uses
 `AVAudioEngine`. Output latency is `presentationLatency` plus the device's safety offset
 and IO buffer, read from Core Audio, because `presentationLatency` alone leaves those
-out. The tune starts that much early, so the beat is *heard* on time over Bluetooth.
+out. Playback seeks that much further into the file than the position that should be
+heard now, so the beat is *heard* on time over Bluetooth. The opening of the tune, as
+long as the latency, is skipped rather than played early.
 While it plays, the countdown is derived from the audible sample position, so “is live!”
 appears with the beat. If the output device changes mid-countdown (headphones connect),
-the tune restarts from the meeting deadline using the new device's latency.
+the tune seeks again with the new device's latency, so the beat still lands on the
+meeting start, or as close to it as the new latency allows.
 
 **The final beat is measured, not hard-coded.** At launch `FinalBeatDetector` scans
 the last 15 s of `sound.mp3`: 1024-sample Hann frames every 5 ms, positive spectral flux,
