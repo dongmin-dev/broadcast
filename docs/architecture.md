@@ -20,8 +20,8 @@ App folders: `App/` (entry point, `AppModel` wiring, `AppController`, system eve
 ```
 Google Calendar API
   │  GoogleCalendarClient: paged, singleEvents=true, every call pinned to one sign-in session;
-  │  429, rate-limit 403 and 500/502/503/504 retried up to 3 times after 0.5 s, 1 s, 2 s, or after the
-  │  server's Retry-After when that is 16 s or less (longer: no retry)
+  │  429, rate-limit 403 and 500/502/503/504 retried up to 3 times after 0.5 s, 1 s, 2 s,
+  │  or after the server's Retry-After when that is 16 s or less (longer: no retry)
   ▼
 CalendarSync ─ window: start of local day → next midnight + 3 h
   │  refreshes: launch, every 5 min, wake, network back, day change, time-zone or clock
