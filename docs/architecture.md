@@ -46,8 +46,8 @@ SettingsStore (cache, survives launches and offline)  ──►  AlarmEngine.set
 ```
 
 The menu is built from `AlarmPlanner.todayMeetings`: qualifying meetings that start
-before local midnight and have not been live for more than 30 s. A meeting qualifies when it is not
-all-day, cancelled or declined by you and has a meeting link: the event's structured
+before local midnight and have not been live for more than 30 s. A meeting qualifies
+when it is not all-day, cancelled or declined by you and has a meeting link: the event's structured
 conference URL, whatever its domain, or else the first link in the location or notes
 that matches a known provider (Google Meet, Zoom, Teams, Webex and others).
 
@@ -72,11 +72,10 @@ launch by `FinalBeatDetector`, is at 90.09 s.
 - **Back-to-back**: the check is made when the countdown would open (`T − 90.09 s`), not
   at `T`. If another qualifying meeting (snoozed ones included) has started and not
   ended by then, an earlier tune that sounds is still playing, or this tune would
-  overlap one already committed to sound, the countdown is silent with no red. An online
-  meeting ending at 10:00 therefore silences one starting at 10:00:30, whose countdown
-  opens at about 9:59:00:
-  `Retro in 12 seconds...`. The decision is stored in `AlarmPlannerState` and holds
-  until the alarm is over.
+  overlap one already committed to sound, the countdown is silent with no red
+  (`Retro in 12 seconds...`). An online meeting ending at 10:00 therefore silences one
+  starting at 10:00:30, whose countdown opens at about 9:59:00. The decision is stored
+  in `AlarmPlannerState` and holds until the alarm is over.
 - **Suppressed**: snoozed meetings, Mute Alarms for the Rest of Today (expires at the
   next local midnight) and Turn Alarms Off produce no text, sound or flash, and stop a
   tune that is already playing, during the ring-out too.
@@ -109,5 +108,6 @@ Every dependency that touches time, I/O or AppKit is injected as a protocol or c
 with a production default (`now:`, `timer:`, `transport:`, `store:`, `audio:`), so call
 sites stay short and tests swap them without a mocking framework.
 
-CI (`.github/workflows/tests.yml`) runs both package suites with `swift test` and the
-app suite with `xcodebuild test` without Google credentials.
+The Tests workflow (`.github/workflows/tests.yml`) runs on every pull request and push
+to `main`: the `BroadcastCore` and `GoogleCalendarKit` jobs use `swift test`, and the
+`Broadcast app` job runs `xcodebuild test` without Google credentials.

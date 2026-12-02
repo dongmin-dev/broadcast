@@ -60,9 +60,9 @@ and needs no change: Desktop clients accept any loopback address and port.
 Google treats a Desktop client secret as not confidential (that is why PKCE is used),
 but keep it out of git anyway.
 
-## 4. Give the values to the build
+## 4. Give the values to Xcode
 
-**Xcode:** copy the template and fill in both lines. The file is git-ignored.
+Copy the template and fill in both lines. The file is git-ignored.
 
 ```sh
 cp Config/Secrets.example.xcconfig Config/Secrets.xcconfig
@@ -75,9 +75,6 @@ GOOGLE_CLIENT_SECRET = GOCSPX-...
 
 No quotes. The build passes them to the app as the Info.plist keys `GoogleClientID` and
 `GoogleClientSecret`.
-
-**GitHub Actions:** add the same two values as the repository secrets
-`GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in your fork, then run **Build App**.
 
 Without a client ID the app still builds and runs. Onboarding then shows
 **Google Sign-In Isn’t Set Up**, Settings shows **Not Set Up** with **Open Setup Guide**,

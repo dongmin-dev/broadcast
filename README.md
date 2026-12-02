@@ -1,5 +1,7 @@
 # Broadcast
 
+[![Tests](https://github.com/dongmin-dev/broadcast/actions/workflows/tests.yml/badge.svg)](https://github.com/dongmin-dev/broadcast/actions/workflows/tests.yml)
+
 A macOS menu-bar app that plays the BBC News theme before your Google Calendar meetings,
 timed so that the tune's final beat lands exactly as the meeting starts.
 
@@ -104,11 +106,12 @@ More in [docs/architecture.md](docs/architecture.md).
 
 ## Build it yourself
 
-Broadcast is not distributed as a binary. Requirements: macOS 27 and, for path A,
-Xcode 27. Either path needs your own Google OAuth client; create one with
-[docs/google-oauth-setup.md](docs/google-oauth-setup.md) (about ten minutes, free).
+Broadcast is built from source in Xcode with your own Google OAuth client. No binary or
+CI-built app is offered, because the bundled tune belongs to the BBC and every copy needs
+its owner's own client.
 
-**A. Xcode**
+You need macOS 27, Xcode 27 and a Desktop OAuth client from
+[docs/google-oauth-setup.md](docs/google-oauth-setup.md) (about ten minutes, free).
 
 ```sh
 git clone https://github.com/dongmin-dev/broadcast.git
@@ -120,24 +123,8 @@ open Broadcast.xcodeproj                                      # run the Broadcas
 
 Without the values the app still builds and runs, and says Google sign-in isn't set up.
 
-**B. GitHub Actions in your fork**
-
-1. Fork the repository. The workflow refuses to build in the upstream repository.
-2. In your fork, under **Settings → Secrets and variables → Actions**, add the repository
-   secrets `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`.
-3. Under **Actions**, run **Build App** ([`.github/workflows/build-app.yml`](.github/workflows/build-app.yml)).
-4. Download the artifact **Broadcast** from the run, unzip it until you have
-   `Broadcast.app`, and move that to `/Applications`.
-5. The app is ad hoc signed, not notarized, so Gatekeeper blocks the first launch. Open
-   it once, then go to **System Settings → Privacy & Security** and click **Open Anyway**.
-   Or clear the download quarantine yourself:
-
-   ```sh
-   xattr -dr com.apple.quarantine /Applications/Broadcast.app
-   ```
-
-Tests run on every pull request ([`.github/workflows/tests.yml`](.github/workflows/tests.yml)).
-Locally:
+The [Tests workflow](.github/workflows/tests.yml) runs on every pull request and push to
+`main`, in three jobs: `Broadcast app`, `BroadcastCore` and `GoogleCalendarKit`. Locally:
 
 ```sh
 swift test --package-path Packages/BroadcastCore
